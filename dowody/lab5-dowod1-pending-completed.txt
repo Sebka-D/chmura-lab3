@@ -1,0 +1,41 @@
+=== DOWÓD 1 - jedno ID: PENDING przy wstrzymanym konsumencie, COMPLETED po wznowieniu | 2026-11-30 21:55:28 ===
+API=http://hcckhvqeic.execute-api.localhost.localstack.cloud:4566/dev
+requestId=e3105ed2-86bd-4425-bb5c-9bef83e2ecf0
+
+>>> 1. Wyłączenie powiązania SQS -> chmura-sd-worker
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 lambda update-event-source-mapping --uuid a5a21e4e-7901-4488-aacb-ffee56fc2881 --no-enabled --query State --output text
+Disabling
+stan powiązania a5a21e4e-7901-4488-aacb-ffee56fc2881: Disabled
+
+>>> 2. Nowe zlecenie przy wstrzymanym konsumencie (oczekiwane 202)
+$ curl -s -i -X POST $API/requests -d '{"requestId":"e3105ed2-86bd-4425-bb5c-9bef83e2ecf0","scenario":"normal","payload":{"sku":"SKU-A","quantity":2}}'
+HTTP/1.1 202 ACCEPTED
+{"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "status": "PENDING", "statusUrl": "http://hcckhvqeic.execute-api.localhost.localstack.cloud:4566/dev/requests/e3105ed2-86bd-4425-bb5c-9bef83e2ecf0"}
+
+>>> 3. Odczyt tego samego ID (oczekiwane PENDING)
+$ curl -s -i $API/requests/e3105ed2-86bd-4425-bb5c-9bef83e2ecf0
+HTTP/1.1 200 OK
+{"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "status": "PENDING", "apiVersion": "1.0"}
+$ aws sqs get-queue-attributes ... ApproximateNumberOfMessages
+{
+    "ApproximateNumberOfMessages": "1"
+}
+
+>>> 4. Wznowienie odbioru i odczyty co 3 s
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 lambda update-event-source-mapping --uuid a5a21e4e-7901-4488-aacb-ffee56fc2881 --enabled --query State --output text
+Enabling
+stan powiązania a5a21e4e-7901-4488-aacb-ffee56fc2881: Enabled
+21:56:03 odczyt 1: status=COMPLETED
+$ curl -s -i $API/requests/e3105ed2-86bd-4425-bb5c-9bef83e2ecf0
+HTTP/1.1 200 OK
+{"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "status": "COMPLETED", "apiVersion": "1.0", "result": {"decision": "APPROVED", "reason": "IN_STOCK"}}
+
+>>> 5. CloudWatch Logs dla requestId e3105ed2-86bd-4425-bb5c-9bef83e2ecf0 (API + funkcja przetwarzająca)
+21:55:44 chmura-sd-api {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "POST", "result": "PENDING_SAVED"}
+21:55:44 chmura-sd-api {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "POST", "result": "ACCEPTED", "messageId": "1dfeea83-3908-4b2d-9e3a-d5b11310fd35"}
+21:55:47 chmura-sd-api {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "GET", "result": "FOUND", "status": "PENDING"}
+21:56:03 chmura-sd-api {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "GET", "result": "FOUND", "status": "COMPLETED"}
+21:56:03 chmura-sd-api {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "GET", "result": "FOUND", "status": "COMPLETED"}
+21:55:57 chmura-sd-worker {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+21:55:57 chmura-sd-worker {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "WORKER", "result": "DECISION_SAVED", "decision": "APPROVED", "reason": "IN_STOCK"}
+=== KONIEC DOWODU 1 ===

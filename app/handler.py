@@ -1,8 +1,8 @@
 """Lambda API - projekt zleceń (wariant: zamówienia).
 
 Trasy (API Gateway HTTP API - payload 2.0; lokalnie REST API - payload 1.0, obsługiwane oba):
-  POST /requests       -> walidacja kontraktu, zapis szkicu DRAFT w DynamoDB
-  GET  /requests/{id}  -> odczyt stanu po requestId (odczyt silnie spójny)
+  POST /requests       -> walidacja kontraktu, zapis PENDING w DynamoDB, wysyłka {"requestId"} do SQS -> 202
+  GET  /requests/{id}  -> odczyt stanu po requestId (odczyt silnie spójny), dla COMPLETED także result
 """
 import json
 import os
@@ -11,11 +11,13 @@ import uuid
 
 API_VERSION = os.environ.get("API_VERSION", "1.0")
 TABLE_NAME = os.environ.get("TABLE_NAME", "chmura-sd-requests")
+QUEUE_URL = os.environ.get("QUEUE_URL", "")
 SCENARIOS = {"normal", "transient_once"}
 TOP_FIELDS = {"requestId", "scenario", "payload"}
 PAYLOAD_FIELDS = {"sku", "quantity"}
 
 _table = None
+_sqs = None
 
 
 def get_table():
@@ -25,6 +27,20 @@ def get_table():
         import boto3  # dostępne w środowisku Lambda
         _table = boto3.resource("dynamodb").Table(TABLE_NAME)
     return _table
+
+
+def get_sqs():
+    global _sqs
+    if _sqs is None:
+        import boto3
+        _sqs = boto3.client("sqs")
+    return _sqs
+
+
+def is_conditional_failure(exc):
+    """botocore ClientError rozpoznawany po kodzie - bez importu botocore (testy bez zależności)."""
+    code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code")
+    return code == "ConditionalCheckFailedException"
 
 
 class ValidationError(Exception):
@@ -132,31 +148,60 @@ def create_request(event):
         return error(400, "VALIDATION_ERROR", str(exc))
 
     table = get_table()
+    url = status_url(event, request_id)
     item = {
         "requestId": request_id,
-        "status": "DRAFT",
+        "status": "PENDING",
         "scenario": scenario,
         "payload": payload,
         "apiVersion": API_VERSION,
         "createdAt": int(time.time()),
     }
-    url = status_url(event, request_id)
     try:
         # Zapis warunkowy: tylko pod wolnym kluczem - dwa równoczesne POST nie nadpiszą się nawzajem.
         table.put_item(Item=item, ConditionExpression="attribute_not_exists(requestId)")
-    except Exception as exc:  # botocore ClientError - rozpoznawany po kodzie błędu
-        code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code")
-        if code != "ConditionalCheckFailedException":
+        log(request_id, "POST", "PENDING_SAVED")
+        return enqueue(request_id, url)
+    except Exception as exc:
+        if not is_conditional_failure(exc):
             raise
-        existing = plain(table.get_item(Key={"requestId": request_id}, ConsistentRead=True)["Item"])
-        # Porównanie wartości (słowników), więc kolejność kluczy JSON nie ma znaczenia.
-        if existing["scenario"] == scenario and existing["payload"] == payload:
-            log(request_id, "POST", "DUPLICATE_SAME_DATA", status=existing["status"])
-            return response(200, {"requestId": request_id, "status": existing["status"], "statusUrl": url})
+
+    existing = plain(table.get_item(Key={"requestId": request_id}, ConsistentRead=True)["Item"])
+    # Porównanie wartości (słowników), więc kolejność kluczy JSON nie ma znaczenia.
+    if existing["scenario"] != scenario or existing["payload"] != payload:
         log(request_id, "POST", "CONFLICT_DIFFERENT_DATA")
         return error(409, "CONFLICT", "Zlecenie o tym requestId istnieje z innymi danymi.")
-    log(request_id, "POST", "DRAFT_CREATED")
-    return response(201, {"requestId": request_id, "status": "DRAFT", "statusUrl": url})
+    if existing["status"] == "COMPLETED":
+        log(request_id, "POST", "DUPLICATE_ALREADY_COMPLETED")
+        return response(200, {"requestId": request_id, "status": "COMPLETED", "statusUrl": url,
+                              "result": existing.get("result")})
+    if existing["status"] == "DRAFT":
+        # Szkic z lab. 4: przejście DRAFT -> PENDING tylko jeśli nadal jest szkicem.
+        try:
+            table.update_item(Key={"requestId": request_id}, UpdateExpression="SET #s = :to",
+                              ConditionExpression="#s = :from", ExpressionAttributeNames={"#s": "status"},
+                              ExpressionAttributeValues={":from": "DRAFT", ":to": "PENDING"})
+            log(request_id, "POST", "DRAFT_TO_PENDING")
+        except Exception as exc:
+            if not is_conditional_failure(exc):
+                raise
+    # PENDING (np. ponowienie po 503): wysyłamy komunikat ponownie - konsument jest idempotentny.
+    log(request_id, "POST", "RETRY_SEND_FOR_EXISTING")
+    return enqueue(request_id, url)
+
+
+def enqueue(request_id, url):
+    """202 tylko po potwierdzeniu SQS (MessageId). Brak potwierdzenia -> 503, rekord PENDING zostaje."""
+    try:
+        sent = get_sqs().send_message(QueueUrl=QUEUE_URL, MessageBody=json.dumps({"requestId": request_id}))
+        if not sent.get("MessageId"):
+            raise RuntimeError("SQS nie zwróciło MessageId")
+    except Exception as exc:  # timeout, brak kolejki, brak uprawnień...
+        log(request_id, "POST", "SEND_FAILED", error=type(exc).__name__)
+        return error(503, "QUEUE_UNAVAILABLE",
+                     "Nie potwierdzono przyjęcia do kolejki. Ponów żądanie z tym samym requestId i danymi.")
+    log(request_id, "POST", "ACCEPTED", messageId=sent["MessageId"])
+    return response(202, {"requestId": request_id, "status": "PENDING", "statusUrl": url})
 
 
 def get_request(event):

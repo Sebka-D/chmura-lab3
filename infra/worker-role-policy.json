@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OdbiorZWlasnejKolejki",
+      "Effect": "Allow",
+      "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"],
+      "Resource": "arn:aws:sqs:eu-central-1:000000000000:chmura-sd-orders"
+    },
+    {
+      "Sid": "StanZlecen",
+      "Effect": "Allow",
+      "Action": ["dynamodb:GetItem", "dynamodb:UpdateItem"],
+      "Resource": "arn:aws:dynamodb:eu-central-1:000000000000:table/chmura-sd-requests"
+    },
+    {
+      "Sid": "LogiFunkcji",
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": "arn:aws:logs:eu-central-1:000000000000:log-group:/aws/lambda/chmura-sd-worker:*"
+    }
+  ]
+}

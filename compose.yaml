@@ -1,4 +1,4 @@
-# LocalStack: Lab 3 (S3 + IAM + STS) i Lab 4 (HTTP API + Lambda + DynamoDB + Logs)
+# LocalStack: Lab 3 (S3 + IAM + STS), Lab 4 (API + Lambda + DynamoDB + Logs), Lab 5 (SQS)
 services:
   localstack:
     container_name: localstack-lab3
@@ -7,7 +7,7 @@ services:
       - "127.0.0.1:4566:4566"
     environment:
       - LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN:?Ustaw LOCALSTACK_AUTH_TOKEN w pliku .env}
-      - SERVICES=s3,iam,sts,dynamodb,lambda,apigateway,apigatewayv2,logs
+      - SERVICES=s3,iam,sts,dynamodb,lambda,apigateway,logs,sqs
       # bez ENFORCE_IAM LocalStack przepuszcza wszystko i nigdy nie zwraca AccessDenied
       - ENFORCE_IAM=1
       - AWS_DEFAULT_REGION=eu-central-1

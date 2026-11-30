@@ -4,8 +4,14 @@
     {
       "Sid": "TabelaZlecen",
       "Effect": "Allow",
-      "Action": ["dynamodb:PutItem", "dynamodb:GetItem"],
+      "Action": ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"],
       "Resource": "arn:aws:dynamodb:eu-central-1:000000000000:table/chmura-sd-requests"
+    },
+    {
+      "Sid": "WysylkaDoKolejki",
+      "Effect": "Allow",
+      "Action": "sqs:SendMessage",
+      "Resource": "arn:aws:sqs:eu-central-1:000000000000:chmura-sd-orders"
     },
     {
       "Sid": "LogiFunkcji",

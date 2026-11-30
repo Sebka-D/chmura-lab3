@@ -1,0 +1,70 @@
+=== DOWÓD 2 - powtórzenia: POST dla zakończonego, ponowne dostarczenie wiadomości, 409, kontrolowane 503 | 2026-11-30 21:56:13 ===
+API=http://hcckhvqeic.execute-api.localhost.localstack.cloud:4566/dev
+requestId=e3105ed2-86bd-4425-bb5c-9bef83e2ecf0 (zakończone w dowodzie 1)
+
+>>> A. Powtórny POST dla zakończonego zlecenia (oczekiwane 200 z wynikiem, bez nowej wiadomości)
+$ curl -s -i -X POST $API/requests -d '{"requestId":"e3105ed2-86bd-4425-bb5c-9bef83e2ecf0","scenario":"normal","payload":{"sku":"SKU-A","quantity":2}}'
+HTTP/1.1 200 OK
+{"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "status": "COMPLETED", "statusUrl": "http://hcckhvqeic.execute-api.localhost.localstack.cloud:4566/dev/requests/e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "result": {"decision": "APPROVED", "reason": "IN_STOCK"}}
+
+>>> B. Odtworzenie TEJ SAMEJ wiadomości w kolejce (aws sqs send-message, ten sam requestId)
+stan przed: {"status":"COMPLETED","decision":"APPROVED","completedAt":"1796068557"}
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 sqs send-message --queue-url http://sqs.eu-central-1.localhost.localstack.cloud:4566/000000000000/chmura-sd-orders --message-body {"requestId":"e3105ed2-86bd-4425-bb5c-9bef83e2ecf0"} --query MessageId --output text
+5e572993-71f7-420e-8d04-6c3252ccfaee
+stan po:    {"status":"COMPLETED","decision":"APPROVED","completedAt":"1796068557"}
+# wpisy funkcji przetwarzającej - drugie wykonanie kończy się SKIP_ALREADY_COMPLETED (bez drugiego DECISION_SAVED):
+21:55:57 chmura-sd-worker {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+21:55:57 chmura-sd-worker {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "WORKER", "result": "DECISION_SAVED", "decision": "APPROVED", "reason": "IN_STOCK"}
+21:56:22 chmura-sd-worker {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+21:56:22 chmura-sd-worker {"requestId": "e3105ed2-86bd-4425-bb5c-9bef83e2ecf0", "stage": "WORKER", "result": "SKIP_ALREADY_COMPLETED", "decision": "APPROVED"}
+
+>>> C. To samo ID, zmienione dane (oczekiwane 409, wynik bez zmian)
+$ curl -s -i -X POST $API/requests -d '{"requestId":"e3105ed2-86bd-4425-bb5c-9bef83e2ecf0","scenario":"normal","payload":{"sku":"SKU-A","quantity":9}}'
+HTTP/1.1 409 CONFLICT
+{"error": "CONFLICT", "message": "Zlecenie o tym requestId istnieje z innymi danymi."}
+stan: {"status":"COMPLETED","decision":"APPROVED","completedAt":"1796068557"}
+
+>>> D. Kontrolowane 503: Lambda API dostaje adres nieistniejącej kolejki (symulacja braku potwierdzenia SQS)
+requestId=4e2dca08-6d91-46e9-9ed3-2881cce29d6c
+$ curl -s -i -X POST $API/requests -d '{"requestId":"4e2dca08-6d91-46e9-9ed3-2881cce29d6c","scenario":"normal","payload":{"sku":"SKU-B","quantity":6}}'
+HTTP/1.1 503 SERVICE UNAVAILABLE
+{"error": "QUEUE_UNAVAILABLE", "message": "Nie potwierdzono przyjęcia do kolejki. Ponów żądanie z tym samym requestId i danymi."}
+$ curl -s -i $API/requests/4e2dca08-6d91-46e9-9ed3-2881cce29d6c
+HTTP/1.1 200 OK
+{"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "status": "PENDING", "apiVersion": "1.0"}
+# przywrócenie właściwej kolejki i ponowienie z tym samym ID i danymi (rekord PENDING już istnieje)
+$ curl -s -i -X POST $API/requests -d '{"requestId":"4e2dca08-6d91-46e9-9ed3-2881cce29d6c","scenario":"normal","payload":{"sku":"SKU-B","quantity":6}}'
+HTTP/1.1 202 ACCEPTED
+{"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "status": "PENDING", "statusUrl": "http://hcckhvqeic.execute-api.localhost.localstack.cloud:4566/dev/requests/4e2dca08-6d91-46e9-9ed3-2881cce29d6c"}
+$ curl -s -i $API/requests/4e2dca08-6d91-46e9-9ed3-2881cce29d6c
+HTTP/1.1 200 OK
+{"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "status": "COMPLETED", "apiVersion": "1.0", "result": {"decision": "REJECTED", "reason": "QUANTITY_LIMIT_EXCEEDED"}}
+21:56:52 chmura-sd-api {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "POST", "result": "PENDING_SAVED"}
+21:56:52 chmura-sd-api {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "POST", "result": "SEND_FAILED", "error": "QueueDoesNotExist"}
+21:56:52 chmura-sd-api {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "GET", "result": "FOUND", "status": "PENDING"}
+21:57:02 chmura-sd-api {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "POST", "result": "RETRY_SEND_FOR_EXISTING"}
+21:57:02 chmura-sd-api {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "POST", "result": "ACCEPTED", "messageId": "226ab1f0-2ba9-40b6-9486-6ccf347d503e"}
+21:57:02 chmura-sd-api {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "GET", "result": "FOUND", "status": "PENDING"}
+21:57:05 chmura-sd-api {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "GET", "result": "FOUND", "status": "COMPLETED"}
+21:57:05 chmura-sd-api {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "GET", "result": "FOUND", "status": "COMPLETED"}
+21:57:04 chmura-sd-worker {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+21:57:04 chmura-sd-worker {"requestId": "4e2dca08-6d91-46e9-9ed3-2881cce29d6c", "stage": "WORKER", "result": "DECISION_SAVED", "decision": "REJECTED", "reason": "QUANTITY_LIMIT_EXCEEDED"}
+
+>>> E. Kontrolowane testy modułu przetwarzającego i API (python -m unittest)
+test_changed_data_after_completed_gives_409 (test_handler.ApiTest.test_changed_data_after_completed_gives_409) ... ok
+test_changed_data_gives_409_and_keeps_original (test_handler.ApiTest.test_changed_data_gives_409_and_keeps_original) ... ok
+test_existing_draft_moves_to_pending (test_handler.ApiTest.test_existing_draft_moves_to_pending) ... ok
+test_invalid_input_gives_400_and_nothing_saved (test_handler.ApiTest.test_invalid_input_gives_400_and_nothing_saved) ... ok
+test_new_post_saves_pending_sends_message_and_returns_202 (test_handler.ApiTest.test_new_post_saves_pending_sends_message_and_returns_202) ... ok
+test_post_for_completed_returns_200_with_result_and_sends_nothing (test_handler.ApiTest.test_post_for_completed_returns_200_with_result_and_sends_nothing) ... ok
+test_rest_api_v1_event_is_routed (test_handler.ApiTest.test_rest_api_v1_event_is_routed) ... ok
+test_send_failure_gives_503_keeps_pending_and_retry_with_same_id_works (test_handler.ApiTest.test_send_failure_gives_503_keeps_pending_and_retry_with_same_id_works) ... ok
+test_unknown_uuid_gives_404_and_non_uuid_400 (test_handler.ApiTest.test_unknown_uuid_gives_404_and_non_uuid_400) ... ok
+test_batch_failure_reports_only_broken_record (test_handler.WorkerTest.test_batch_failure_reports_only_broken_record) ... ok
+test_concurrent_delivery_only_one_write_wins (test_handler.WorkerTest.test_concurrent_delivery_only_one_write_wins) ... ok
+test_decision_rule (test_handler.WorkerTest.test_decision_rule) ... ok
+test_pending_becomes_completed_and_get_shows_result (test_handler.WorkerTest.test_pending_becomes_completed_and_get_shows_result) ... ok
+test_redelivery_keeps_result_and_skips_second_final_write (test_handler.WorkerTest.test_redelivery_keeps_result_and_skips_second_final_write) ... ok
+Ran 14 tests in 0.005s
+OK
+=== KONIEC DOWODU 2 ===

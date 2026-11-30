@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lab 4 - próby HTTP z karty + fragment logów CloudWatch. Wynik: dowody/lab4-proby-http.txt
+# Lab 4 (historyczne - od Lab 5 POST zwraca 202) - próby HTTP z karty + fragment logów CloudWatch. Wynik: dowody/lab4-proby-http.txt
 # Uruchom po infra/deploy.sh:  bash scripts/lab4-proby.sh
 set -u
 export MSYS_NO_PATHCONV=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8

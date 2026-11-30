@@ -6,6 +6,7 @@ Karty: valdemarcz/UWB. Każde laboratorium rozbudowuje to repozytorium.
 | --- | --- | --- |
 | 3 | IAM i prywatne dane w S3 | [Lab 3](#lab-3--iam-i-prywatne-dane-w-s3) |
 | 4 | HTTP API i stan w DynamoDB | [Lab 4](#lab-4--http-api-i-stan-w-dynamodb) |
+| 5 | SQS i Lambda przetwarzająca | [Lab 5](#lab-5--sqs-i-lambda-przetwarzająca) |
 
 # Lab 3 – IAM i prywatne dane w S3
 
@@ -87,6 +88,8 @@ Do ustalenia z prowadzącym: konto kursowe AWS i ewentualny przydzielony prefiks
 
 # Lab 4 – HTTP API i stan w DynamoDB
 
+> Od Lab 5 nowy POST zwraca **202** i zapisuje `PENDING` (opis niżej). Wyniki poniżej dotyczą commita z Lab 4 (`7e4d3c5`).
+
 ## Zasoby (region `eu-central-1`, tagi `projekt=chmura-uwb`, `wlasciciel=sd`, `lab=04`)
 
 | Zasób | Nazwa | Uwagi |
@@ -157,3 +160,98 @@ curl -i $API/requests/$RID
 Adres API: `build/api-url.txt` (lokalnie zmienia się po restarcie LocalStacka, wtedy `bash infra/deploy.sh`),
 trasy `POST /requests` i `GET /requests/{id}`, funkcja `chmura-sd-api`, tabela `chmura-sd-requests`,
 przykładowe żądanie `requests/przyklad-post.json`.
+
+# Lab 5 – SQS i Lambda przetwarzająca
+
+## Przepływ
+
+```
+klient --POST--> API GW --> Lambda chmura-sd-api --PutItem PENDING--> DynamoDB chmura-sd-requests
+                                        |  SendMessage {"requestId"}            ^
+                                        v                                       | GetItem / UpdateItem (warunek #s = PENDING)
+                              SQS chmura-sd-orders --event source mapping--> Lambda chmura-sd-worker
+                                        | 3 nieudane odbiory
+                                        v
+                              SQS chmura-sd-orders-dlq
+klient --GET /requests/{id}--> PENDING ... COMPLETED + result
+```
+
+## Zasoby (region `eu-central-1`, tag `lab=05`)
+
+| Zasób | Nazwa | Konfiguracja |
+| --- | --- | --- |
+| Kolejka standardowa | `chmura-sd-orders` | visibility timeout **60 s**, retencja 4 dni, redrive → DLQ po `maxReceiveCount=3` |
+| Kolejka błędów | `chmura-sd-orders-dlq` | komunikaty, których nie udało się przetworzyć 3 razy |
+| Lambda przetwarzająca | `chmura-sd-worker` | `app/worker.py`, timeout **10 s** |
+| Powiązanie | event source mapping kolejka → worker | partia 5, `ReportBatchItemFailures` |
+| Rola API | `chmura-sd-api-role` | + `sqs:SendMessage` na `chmura-sd-orders`, + `dynamodb:UpdateItem` |
+| Rola przetwarzająca | `chmura-sd-worker-role` | `sqs:ReceiveMessage/DeleteMessage/GetQueueAttributes/ChangeMessageVisibility` tylko na własnej kolejce, `dynamodb:GetItem/UpdateItem` na tabeli, logi do `/aws/lambda/chmura-sd-worker` (`infra/worker-role-policy.json`) |
+
+**Czas działania a czas ukrycia:** timeout funkcji 10 s, visibility timeout 60 s (AWS zaleca co najmniej 6× timeout funkcji).
+Wiadomość nie pojawi się ponownie, dopóki trwa jej obsługa. Gdyby visibility był krótszy od czasu obsługi,
+SQS oddałby ją drugiemu wywołaniu w trakcie pracy pierwszego.
+
+## Minimalna zawartość komunikatu
+
+```json
+{"requestId": "8b4efb83-a38e-45ba-9604-f2ab89f833e4"}
+```
+
+Tylko identyfikator. Funkcja przetwarzająca czyta dane zlecenia (`scenario`, `payload`) z DynamoDB odczytem silnie spójnym,
+więc tabela jest jedynym źródłem prawdy. Ten sam `requestId` jest w API, w komunikacie, w kluczu tabeli i w każdym logu.
+
+## POST od Lab 5
+
+| Sytuacja | Zachowanie |
+| --- | --- |
+| Nowe ID | `PutItem` `PENDING` (warunek `attribute_not_exists`) → `SendMessage` → **202** po otrzymaniu `MessageId` |
+| Wysyłka do SQS nie potwierdzona (wyjątek, brak `MessageId`) | **503** `QUEUE_UNAVAILABLE`; rekord `PENDING` zostaje |
+| Ponowienie, rekord `PENDING` (np. po 503) | te same dane → ponowna wysyłka → **202** (konsument jest idempotentny, więc dodatkowa wiadomość niczego nie psuje) |
+| Ponowienie, rekord `DRAFT` (z lab. 4) | `UpdateItem` `DRAFT → PENDING` (warunek `#s = DRAFT`) → wysyłka → **202** |
+| Ponowienie, rekord `COMPLETED` | **200** z `result`, bez nowej wiadomości |
+| To samo ID, inne dane | **409**, rekord bez zmian (w każdym stanie) |
+
+Stany: `DRAFT → PENDING → COMPLETED` albo `PENDING → COMPLETED`. Nie ma przejścia wstecz:
+każda zmiana stanu to `UpdateItem` z warunkiem na stan poprzedni.
+
+## Funkcja przetwarzająca: idempotencja i partie
+
+1. Odczyt rekordu (`ConsistentRead`). `COMPLETED` → log `SKIP_ALREADY_COMPLETED`, koniec. Tak następne wywołanie rozpoznaje zakończoną pracę.
+2. Decyzja (prosta reguła na lab. 5): `quantity <= 5` → `APPROVED / IN_STOCK`, w przeciwnym razie `REJECTED / QUANTITY_LIMIT_EXCEEDED`.
+3. Zapis `COMPLETED` + `result` z warunkiem `#s = PENDING`. Dwa równoległe wywołania: wygrywa jedno, drugie dostaje
+   `ConditionalCheckFailed` → log `SKIP_CONCURRENT_COMPLETED`, wynik nie jest nadpisywany.
+4. **Błąd jednego rekordu w partii:** funkcja łapie wyjątek dla tego rekordu i zwraca go w `batchItemFailures`.
+   Pozostałe wiadomości z partii są usuwane z kolejki. Nieudana wraca po visibility timeout, a po 3 próbach trafia do DLQ.
+
+Logi (etapy): API `PENDING_SAVED`, `ACCEPTED` (z `messageId`), `SEND_FAILED`, `RETRY_SEND_FOR_EXISTING`, `DUPLICATE_ALREADY_COMPLETED`;
+worker `PROCESSING_STARTED` (z `receiveCount`), `DECISION_SAVED`, `SKIP_ALREADY_COMPLETED`, `PROCESSING_FAILED`.
+
+## Uruchomienie
+
+```bash
+docker compose up -d localstack
+python -m unittest discover -s tests -v     # 14 testów
+bash infra/deploy.sh                          # tabela, kolejki, role, 2 funkcje, powiązanie, API
+bash scripts/lab5-proby.sh                    # próby z karty -> dowody/lab5-*.txt
+```
+
+## Wynik
+
+**Dowód 1** (`dowody/lab5-dowod1-pending-completed.png`): jedno ID, oba stany.
+- Powiązanie wyłączone (stan `Disabled` widoczny) → POST **202** → GET **PENDING**, w kolejce 1 wiadomość.
+- Powiązanie włączone (`Enabled`) → GET **COMPLETED** `{"decision": "APPROVED", "reason": "IN_STOCK"}`.
+- CloudWatch: API `PENDING_SAVED`, `ACCEPTED`; worker `PROCESSING_STARTED`, `DECISION_SAVED`.
+
+**Dowód 2** (`dowody/lab5-dowod2-powtorzenia.png`): powtórzenia.
+- A. Powtórny POST dla zakończonego → **200** z `result`.
+- B. Ta sama wiadomość wysłana ponownie do kolejki (`aws sqs send-message`) → worker `SKIP_ALREADY_COMPLETED`,
+  `completedAt` i decyzja bez zmian, brak drugiego `DECISION_SAVED`.
+- C. To samo ID, zmienione dane → **409**, wynik bez zmian.
+- D. Kontrolowane 503: Lambda API z adresem nieistniejącej kolejki → **503**, rekord **PENDING**; po przywróceniu
+  kolejki ponowienie z tym samym ID → **202** → **COMPLETED** (`REJECTED / QUANTITY_LIMIT_EXCEEDED`, quantity 6).
+- E. 14 testów jednostkowych OK, m.in. `test_redelivery_keeps_result_and_skips_second_final_write`,
+  `test_concurrent_delivery_only_one_write_wins`, `test_batch_failure_reports_only_broken_record`,
+  `test_send_failure_gives_503_keeps_pending_and_retry_with_same_id_works`.
+
+**Test, który wykrywa błąd:** `test_redelivery_keeps_result_and_skips_second_final_write` wykryje usunięcie sprawdzenia
+`COMPLETED` i warunku `#s = PENDING`, bo drugie wykonanie zrobiłoby drugi zapis (`updates == 2`) i zmieniło `completedAt`.

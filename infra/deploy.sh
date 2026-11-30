@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Lab 4 - wdrożenie: DynamoDB + rola wykonawcza + Lambda API + HTTP API (2 trasy)
+# Lab 4+5 - wdrożenie: DynamoDB + SQS (z DLQ) + 2 role + Lambda API + Lambda przetwarzająca + powiązanie SQS->Lambda + API (2 trasy)
 # Uruchom z katalogu repo:  bash infra/deploy.sh      (LocalStack; dla AWS: ENDPOINT= ACCOUNT=<id> bash infra/deploy.sh)
+# Na AWS w plikach infra/*-policy.json podmień 000000000000 na numer konta.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 REGION=${REGION:-eu-central-1}
@@ -8,33 +9,63 @@ ENDPOINT=${ENDPOINT-http://localhost:4566}
 ACCOUNT=${ACCOUNT:-000000000000}
 if [ -n "$ENDPOINT" ]; then export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test; EP="--endpoint-url $ENDPOINT"; else EP=""; fi
 A="aws $EP --region $REGION"
-TABLE=chmura-sd-requests; FN=chmura-sd-api; ROLE=chmura-sd-api-role; API=chmura-sd-http-api
-TAGS='projekt=chmura-uwb,wlasciciel=sd,lab=04'
+TABLE=chmura-sd-requests; API=chmura-sd-http-api
+FN=chmura-sd-api; ROLE=chmura-sd-api-role
+WFN=chmura-sd-worker; WROLE=chmura-sd-worker-role
+QUEUE=chmura-sd-orders; DLQ=chmura-sd-orders-dlq
+FN_TIMEOUT=10; VISIBILITY=60   # AWS zaleca visibility timeout >= 6 x timeout funkcji
+TAGS='projekt=chmura-uwb,wlasciciel=sd,lab=05'
 
 echo "== DynamoDB: $TABLE (klucz partycji requestId, on-demand)"
-$A dynamodb describe-table --table-name $TABLE >/dev/null 2>&1 || \
-$A dynamodb create-table --table-name $TABLE --billing-mode PAY_PER_REQUEST \
-   --attribute-definitions AttributeName=requestId,AttributeType=S --key-schema AttributeName=requestId,KeyType=HASH \
-   --tags Key=projekt,Value=chmura-uwb Key=wlasciciel,Value=sd Key=lab,Value=04 --query 'TableDescription.TableArn' --output text
+$A dynamodb describe-table --table-name $TABLE >/dev/null 2>&1 || $A dynamodb create-table --table-name $TABLE --billing-mode PAY_PER_REQUEST    --attribute-definitions AttributeName=requestId,AttributeType=S --key-schema AttributeName=requestId,KeyType=HASH    --tags Key=projekt,Value=chmura-uwb Key=wlasciciel,Value=sd Key=lab,Value=04 --query 'TableDescription.TableArn' --output text
 $A dynamodb wait table-exists --table-name $TABLE
 
-echo "== Rola wykonawcza: $ROLE"
-$A iam get-role --role-name $ROLE >/dev/null 2>&1 || \
-$A iam create-role --role-name $ROLE --assume-role-policy-document file://infra/lambda-trust.json --query Role.Arn --output text
-$A iam put-role-policy --role-name $ROLE --policy-name dynamodb-i-logi --policy-document file://infra/api-role-policy.json
+echo "== SQS: $QUEUE (standardowa, visibility $VISIBILITY s) + DLQ $DLQ (po 3 nieudanych odbiorach)"
+DLQ_URL=$($A sqs create-queue --queue-name $DLQ --tags projekt=chmura-uwb,wlasciciel=sd --query QueueUrl --output text)
+DLQ_ARN=$($A sqs get-queue-attributes --queue-url $DLQ_URL --attribute-names QueueArn --query Attributes.QueueArn --output text)
+cat > build/queue-attrs.json <<JSON
+{"VisibilityTimeout": "$VISIBILITY", "MessageRetentionPeriod": "345600",
+ "RedrivePolicy": "{\\"deadLetterTargetArn\\":\\"$DLQ_ARN\\",\\"maxReceiveCount\\":\\"3\\"}"}
+JSON
+QUEUE_URL=$($A sqs create-queue --queue-name $QUEUE --tags projekt=chmura-uwb,wlasciciel=sd --query QueueUrl --output text)
+$A sqs set-queue-attributes --queue-url $QUEUE_URL --attributes file://build/queue-attrs.json
+QUEUE_ARN=$($A sqs get-queue-attributes --queue-url $QUEUE_URL --attribute-names QueueArn --query Attributes.QueueArn --output text)
+echo "$QUEUE_URL"
 
-echo "== Lambda: $FN"
-rm -f build/function.zip; mkdir -p build
-python -c "import zipfile; z=zipfile.ZipFile('build/function.zip','w'); z.write('app/handler.py','handler.py'); z.close()"
-if $A lambda get-function --function-name $FN >/dev/null 2>&1; then
-  $A lambda update-function-code --function-name $FN --zip-file fileb://build/function.zip --query LastModified --output text
-else
-  $A lambda create-function --function-name $FN --runtime python3.12 --handler handler.lambda_handler \
-     --role arn:aws:iam::$ACCOUNT:role/$ROLE --zip-file fileb://build/function.zip --timeout 10 \
-     --environment "Variables={TABLE_NAME=$TABLE,API_VERSION=1.0}" --tags $TAGS --query FunctionArn --output text
+echo "== Role wykonawcze: $ROLE (API), $WROLE (przetwarzanie)"
+for pair in "$ROLE api-role-policy.json" "$WROLE worker-role-policy.json"; do
+  set -- $pair
+  $A iam get-role --role-name $1 >/dev/null 2>&1 ||   $A iam create-role --role-name $1 --assume-role-policy-document file://infra/lambda-trust.json --query Role.Arn --output text
+  $A iam put-role-policy --role-name $1 --policy-name uprawnienia --policy-document file://infra/$2
+done
+
+echo "== Kod: build/function.zip (handler.py + worker.py)"
+mkdir -p build; rm -f build/function.zip
+python -c "import zipfile; z=zipfile.ZipFile('build/function.zip','w'); [z.write('app/'+f, f) for f in ('handler.py','worker.py')]; z.close()"
+
+deploy_fn() {  # deploy_fn nazwa rola handler zmienne
+  if $A lambda get-function --function-name $1 >/dev/null 2>&1; then
+    $A lambda update-function-code --function-name $1 --zip-file fileb://build/function.zip --query LastModified --output text
+    $A lambda wait function-updated-v2 --function-name $1
+    $A lambda update-function-configuration --function-name $1 --handler $3 --timeout $FN_TIMEOUT        --environment "Variables={$4}" --query LastModified --output text
+  else
+    $A lambda create-function --function-name $1 --runtime python3.12 --handler $3        --role arn:aws:iam::$ACCOUNT:role/$2 --zip-file fileb://build/function.zip --timeout $FN_TIMEOUT        --environment "Variables={$4}" --tags $TAGS --query FunctionArn --output text
+  fi
+  $A lambda wait function-active-v2 --function-name $1
+  $A lambda wait function-updated-v2 --function-name $1
+}
+echo "== Lambda API: $FN"
+deploy_fn $FN $ROLE handler.lambda_handler "TABLE_NAME=$TABLE,API_VERSION=1.0,QUEUE_URL=$QUEUE_URL"
+echo "== Lambda przetwarzająca: $WFN"
+deploy_fn $WFN $WROLE worker.lambda_handler "TABLE_NAME=$TABLE,API_VERSION=1.0"
+
+echo "== Powiązanie SQS -> $WFN (partia 5, ReportBatchItemFailures)"
+ESM=$($A lambda list-event-source-mappings --function-name $WFN --event-source-arn $QUEUE_ARN --query 'EventSourceMappings[0].UUID' --output text)
+if [ "$ESM" = "None" ] || [ -z "$ESM" ]; then
+  ESM=$($A lambda create-event-source-mapping --function-name $WFN --event-source-arn $QUEUE_ARN         --batch-size 5 --function-response-types ReportBatchItemFailures --query UUID --output text)
 fi
-$A lambda wait function-active-v2 --function-name $FN
-$A lambda wait function-updated-v2 --function-name $FN
+echo "$ESM" > build/esm-uuid.txt; echo "$QUEUE_URL" > build/queue-url.txt
+echo "ESM $ESM"
 
 FN_ARN=arn:aws:lambda:$REGION:$ACCOUNT:function:$FN
 # AWS: HTTP API (apigatewayv2). LocalStack (darmowa licencja nie ma apigatewayv2): REST API z integracją proxy.
