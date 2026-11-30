@@ -1,0 +1,5 @@
+{
+  "requestId": "NOWY-UUID-np-z-python-uuid4",
+  "scenario": "normal",
+  "payload": { "sku": "SKU-A", "quantity": 2 }
+}

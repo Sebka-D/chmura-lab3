@@ -1,3 +1,5 @@
 .env
 volume/
 dowody/pobrane/
+build/
+__pycache__/

@@ -1,4 +1,4 @@
-# Lab 3 - LocalStack (S3 + IAM + STS) z WYMUSZANIEM polityk IAM
+# LocalStack: Lab 3 (S3 + IAM + STS) i Lab 4 (HTTP API + Lambda + DynamoDB + Logs)
 services:
   localstack:
     container_name: localstack-lab3
@@ -7,12 +7,14 @@ services:
       - "127.0.0.1:4566:4566"
     environment:
       - LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN:?Ustaw LOCALSTACK_AUTH_TOKEN w pliku .env}
-      - SERVICES=s3,iam,sts
+      - SERVICES=s3,iam,sts,dynamodb,lambda,apigateway,apigatewayv2,logs
       # bez ENFORCE_IAM LocalStack przepuszcza wszystko i nigdy nie zwraca AccessDenied
       - ENFORCE_IAM=1
       - AWS_DEFAULT_REGION=eu-central-1
     volumes:
       - "./volume:/var/lib/localstack"
+      # gniazdo Dockera - Lambda uruchamia funkcje w osobnych kontenerach
+      - "/var/run/docker.sock:/var/run/docker.sock"
 
   # MinIO: serwer zgodny z S3, który EGZEKWUJE polityki IAM (składnia AWS) i obsługuje STS AssumeRole.
   # Używany do próby odczytu, bo darmowa licencja LocalStack nie egzekwuje IAM (ENFORCE_IAM = plan Base/Ultimate).

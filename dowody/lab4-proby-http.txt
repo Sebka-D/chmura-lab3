@@ -1,0 +1,95 @@
+=== Lab 4 - HTTP API + DynamoDB | 2026-11-30 21:40:42 | API: http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev | requestId: 058dc00c-7808-4044-99e2-adfa58117115 ===
+
+>>> 1. Poprawny POST (oczekiwane 201, stan DRAFT)
+$ curl -s -i -X POST http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests -H 'Content-Type: application/json' -d '{"requestId":"058dc00c-7808-4044-99e2-adfa58117115","scenario":"normal","payload":{"sku":"SKU-A","quantity":2}}'
+HTTP/1.1 201 CREATED
+Content-Type: application/json
+{"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "status": "DRAFT", "statusUrl": "http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests/058dc00c-7808-4044-99e2-adfa58117115"}
+
+>>> 1b. GET pod zwróconym statusUrl (oczekiwane 200: to samo ID, DRAFT, apiVersion)
+$ curl -s -i http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests/058dc00c-7808-4044-99e2-adfa58117115
+HTTP/1.1 200 OK
+Content-Type: application/json
+{"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "status": "DRAFT", "apiVersion": "1.0"}
+
+>>> 2. Drugi POST z tymi samymi danymi, inna kolejność kluczy (oczekiwane 200, jeden szkic)
+$ curl -s -i -X POST http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests -H 'Content-Type: application/json' -d '{"payload":{"quantity":2,"sku":"SKU-A"},"scenario":"normal","requestId":"058dc00c-7808-4044-99e2-adfa58117115"}'
+HTTP/1.1 200 OK
+Content-Type: application/json
+{"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "status": "DRAFT", "statusUrl": "http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests/058dc00c-7808-4044-99e2-adfa58117115"}
+
+>>> 3. POST ze zmienionymi danymi i tym samym ID (oczekiwane 409)
+$ curl -s -i -X POST http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests -H 'Content-Type: application/json' -d '{"requestId":"058dc00c-7808-4044-99e2-adfa58117115","scenario":"normal","payload":{"sku":"SKU-A","quantity":5}}'
+HTTP/1.1 409 CONFLICT
+Content-Type: application/json
+{"error": "CONFLICT", "message": "Zlecenie o tym requestId istnieje z innymi danymi."}
+
+>>> 3b. GET - szkic bez zmian
+$ curl -s -i http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests/058dc00c-7808-4044-99e2-adfa58117115
+HTTP/1.1 200 OK
+Content-Type: application/json
+{"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "status": "DRAFT", "apiVersion": "1.0"}
+
+>>> 4a. POST z błędem składni JSON (oczekiwane 400)
+$ curl -s -i -X POST http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests -H 'Content-Type: application/json' -d '{"requestId": "dcbbc7bd-71ad-4929-bc4a-b20b81e0be0b", "scenario": '
+HTTP/1.1 400 BAD REQUEST
+Content-Type: application/json
+{"error": "INVALID_JSON", "message": "Treść żądania nie jest poprawnym JSON-em."}
+
+>>> 4b. POST z wartością spoza kontraktu: quantity 0 (oczekiwane 400)
+$ curl -s -i -X POST http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests -H 'Content-Type: application/json' -d '{"requestId":"dcbbc7bd-71ad-4929-bc4a-b20b81e0be0b","scenario":"normal","payload":{"sku":"SKU-A","quantity":0}}'
+HTTP/1.1 400 BAD REQUEST
+Content-Type: application/json
+{"error": "VALIDATION_ERROR", "message": "payload.quantity musi być dodatnią liczbą całkowitą."}
+
+>>> 4c. GET - dane z 4a/4b nie zostały zapisane (oczekiwane 404)
+$ curl -s -i http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests/dcbbc7bd-71ad-4929-bc4a-b20b81e0be0b
+HTTP/1.1 404 NOT FOUND
+Content-Type: application/json
+{"error": "NOT_FOUND", "message": "Nie znaleziono zlecenia o podanym requestId."}
+
+>>> 5. GET dla innego, poprawnego UUID (oczekiwane 404)
+$ curl -s -i http://4xfug40orm.execute-api.localhost.localstack.cloud:4566/dev/requests/e62e0af2-4e01-4361-8498-84999680a78b
+HTTP/1.1 404 NOT FOUND
+Content-Type: application/json
+{"error": "NOT_FOUND", "message": "Nie znaleziono zlecenia o podanym requestId."}
+
+=== Rekordy w DynamoDB dla 058dc00c-7808-4044-99e2-adfa58117115 (jeden szkic, quantity=2) ===
+{
+    "Count": 1,
+    "Item": {
+        "apiVersion": {
+            "S": "1.0"
+        },
+        "createdAt": {
+            "N": "1796067642"
+        },
+        "payload": {
+            "M": {
+                "quantity": {
+                    "N": "2"
+                },
+                "sku": {
+                    "S": "SKU-A"
+                }
+            }
+        },
+        "requestId": {
+            "S": "058dc00c-7808-4044-99e2-adfa58117115"
+        },
+        "scenario": {
+            "S": "normal"
+        },
+        "status": {
+            "S": "DRAFT"
+        }
+    }
+}
+
+=== CloudWatch Logs /aws/lambda/chmura-sd-api - wpisy dla requestId 058dc00c-7808-4044-99e2-adfa58117115 ===
+21:40:42 d8ec0b8bc23f {"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "stage": "POST", "result": "DRAFT_CREATED"}
+21:40:42 d8ec0b8bc23f {"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "stage": "GET", "result": "FOUND", "status": "DRAFT"}
+21:40:43 d8ec0b8bc23f {"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "stage": "POST", "result": "DUPLICATE_SAME_DATA", "status": "DRAFT"}
+21:40:43 d8ec0b8bc23f {"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "stage": "POST", "result": "CONFLICT_DIFFERENT_DATA"}
+21:40:43 d8ec0b8bc23f {"requestId": "058dc00c-7808-4044-99e2-adfa58117115", "stage": "GET", "result": "FOUND", "status": "DRAFT"}
+=== KONIEC ===
