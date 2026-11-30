@@ -1,0 +1,138 @@
+=== Lab 3 - IAM i prywatne S3 (MinIO, polityki egzekwowane) | 2026-11-30 13:10:20 | region eu-central-1 | bucket chmura-sd-zlecenia ===
+
+##### CZESC A - przygotowanie danych tozsamoscia DEPLOYER (deployer-sd, administrator) #####
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api create-bucket --bucket chmura-sd-zlecenia --create-bucket-configuration LocationConstraint=eu-central-1
+{
+    "Location": "/chmura-sd-zlecenia"
+}
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api put-bucket-tagging --bucket chmura-sd-zlecenia --tagging TagSet=[{Key=projekt,Value=chmura-uwb},{Key=wlasciciel,Value=sd},{Key=lab,Value=03}]
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api put-object --bucket chmura-sd-zlecenia --key student-sd/input/zamowienia.csv --body dane/zamowienia.csv --content-type text/csv
+{
+    "ETag": "\"28994f7e5c083c8d2466e12e923b0ea8\"",
+    "ChecksumCRC64NVME": "lFA6wP6tL+Q=",
+    "ChecksumType": "FULL_OBJECT"
+}
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api put-object --bucket chmura-sd-zlecenia --key kontrola/obiekt-kontrolny.csv --body dane/obiekt-kontrolny.csv --content-type text/csv
+{
+    "ETag": "\"de7ba1ac27365b99650d0eb7c991cbda\"",
+    "ChecksumCRC64NVME": "II+dmh4tIDE=",
+    "ChecksumType": "FULL_OBJECT"
+}
+[kod wyjscia: 0]
+
+# Dostep publiczny (odpowiednik Block Public Access): bucket bez polityki anonimowej
+$ mc anonymous get lab/chmura-sd-zlecenia
+Access permission for `lab/chmura-sd-zlecenia` is `private`
+[kod wyjscia: 0]
+
+$ curl -s http://localhost:9000/chmura-sd-zlecenia/student-sd/input/zamowienia.csv    # zadanie anonimowe (bez podpisu)
+<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>AccessDenied</Code><Message>Access Denied.</Message><Key>student-sd/input/zamowienia.csv</Key><BucketName>chmura-sd-zlecenia</BucketName><Resource>/chmura-sd-zlecenia/student-sd/input/zamowienia.csv</Resource><Region>eu-central-1</Region><RequestId>18ECCE2B97DED67A</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>
+
+# Potwierdzenie, ze OBIEKT KONTROLNY ISTNIEJE (odmowa nie bedzie wynikac z blednego klucza):
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api head-object --bucket chmura-sd-zlecenia --key kontrola/obiekt-kontrolny.csv
+{
+    "AcceptRanges": "bytes",
+    "LastModified": "2026-11-30T11:10:36+00:00",
+    "ContentLength": 75,
+    "ETag": "\"de7ba1ac27365b99650d0eb7c991cbda\"",
+    "ContentType": "text/csv",
+    "Metadata": {}
+}
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api list-objects-v2 --bucket chmura-sd-zlecenia --query Contents[].Key
+[
+    "kontrola/obiekt-kontrolny.csv",
+    "student-sd/input/zamowienia.csv"
+]
+[kod wyjscia: 0]
+
+# Tozsamosc odczytujaca reader-sd + polityka odczyt-student-sd (iam/reader-policy.json)
+$ mc admin policy create lab odczyt-student-sd /iam/reader-policy.json
+Created policy `odczyt-student-sd` successfully.
+[kod wyjscia: 0]
+
+$ mc admin user add lab reader-sd ********
+Added user `reader-sd` successfully.
+
+$ mc admin policy attach lab odczyt-student-sd --user reader-sd
+Attached Policies: [odczyt-student-sd]
+To User: reader-sd
+[kod wyjscia: 0]
+
+$ mc admin user info lab reader-sd
+AccessKey: reader-sd
+Status: enabled
+PolicyName: odczyt-student-sd
+MemberOf: []
+[kod wyjscia: 0]
+
+$ mc admin policy info lab odczyt-student-sd
+{"PolicyName":"odczyt-student-sd","Policy":{"Version":"2012-10-17","Statement":[{"Sid":"OdczytTylkoWlasnegoPrefiksu","Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::chmura-sd-zlecenia/student-sd/*"]},{"Sid":"ListowanieTylkoWlasnegoPrefiksu","Effect":"Allow","Action":["s3:ListBucket"],"Resource":["arn:aws:s3:::chmura-sd-zlecenia"],"Condition":{"StringLike":{"s3:prefix":["student-sd/*"]}}}]},"CreateDate":"2026-11-30T11:10:46.919Z","UpdateDate":"2026-11-30T11:10:46.919Z"}
+[kod wyjscia: 0]
+
+##### CZESC B - proby odczytu ta sama tozsamoscia: rola przyjeta przez reader-sd (STS AssumeRole) #####
+$ aws sts assume-role --role-arn arn:aws:iam::minio:role/lab3-reader-sd --role-session-name lab3-odczyt   (jako reader-sd)
+  -> klucze tymczasowe: AccessKeyId=GPA4KK3ZV7ZQV79I7X8P (sekret i token ukryte); uprawnienia = polityka odczyt-student-sd
+
+>>> ODCZYT 1 [rola lab3-reader-sd, sesja GPA4KK3ZV7ZQV79I7X8P]: wlasny plik s3://chmura-sd-zlecenia/student-sd/input/zamowienia.csv  (oczekiwane: sukces)
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api get-object --bucket chmura-sd-zlecenia --key student-sd/input/zamowienia.csv dowody/pobrane/zamowienia.csv
+{
+    "AcceptRanges": "bytes",
+    "LastModified": "2026-11-30T11:10:32+00:00",
+    "ContentLength": 379,
+    "ETag": "\"28994f7e5c083c8d2466e12e923b0ea8\"",
+    "ChecksumCRC64NVME": "lFA6wP6tL+Q=",
+    "ChecksumType": "FULL_OBJECT",
+    "ContentType": "text/csv",
+    "Metadata": {}
+}
+[kod wyjscia: 0]
+
+$ cat dowody/pobrane/zamowienia.csv
+caseId,group,scenario,sku,quantity
+O01,standard,normal,SKU-A,1
+O02,standard,normal,SKU-A,3
+O03,standard,normal,SKU-B,2
+O04,standard,normal,SKU-B,3
+O05,limit,normal,SKU-A,5
+O06,limit,normal,SKU-A,6
+O07,limit,normal,SKU-B,4
+O08,limit,normal,SKU-X,1
+O09,retry,transient_once,SKU-A,1
+O10,retry,transient_once,SKU-A,4
+O11,retry,transient_once,SKU-B,1
+O12,retry,transient_once,SKU-B,2
+Wiersze: naglowek + 12 rekordow
+
+>>> ODCZYT 2 [rola lab3-reader-sd, sesja GPA4KK3ZV7ZQV79I7X8P]: obiekt kontrolny s3://chmura-sd-zlecenia/kontrola/obiekt-kontrolny.csv  (oczekiwane: AccessDenied)
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api get-object --bucket chmura-sd-zlecenia --key kontrola/obiekt-kontrolny.csv dowody/pobrane/obiekt-kontrolny.csv
+
+aws: [ERROR]: An error occurred (AccessDenied) when calling the GetObject operation: Access Denied.
+[kod wyjscia: 254]
+
+>>> Listowanie - osobna operacja s3:ListBucket, ograniczona warunkiem s3:prefix
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api list-objects-v2 --bucket chmura-sd-zlecenia --prefix student-sd/ --query Contents[].Key
+[
+    "student-sd/input/zamowienia.csv"
+]
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api list-objects-v2 --bucket chmura-sd-zlecenia --prefix kontrola/ --query Contents[].Key
+
+aws: [ERROR]: An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied.
+[kod wyjscia: 254]
+
+$ aws --endpoint-url http://localhost:9000 --region eu-central-1 s3api list-objects-v2 --bucket chmura-sd-zlecenia --query Contents[].Key
+
+aws: [ERROR]: An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied.
+[kod wyjscia: 254]
+
+=== KONIEC ===

@@ -1,0 +1,181 @@
+=== Lab 3 - IAM i prywatne S3 | 2026-11-30 13:05:12 | region eu-central-1 | bucket chmura-sd-zlecenia ===
+
+##### CZESC A - przygotowanie danych tozsamoscia DEPLOYER #####
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 sts get-caller-identity
+{
+    "UserId": "000000000000",
+    "Account": "000000000000",
+    "Arn": "arn:aws:iam::000000000000:root"
+}
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api create-bucket --bucket chmura-sd-zlecenia --create-bucket-configuration LocationConstraint=eu-central-1
+{
+    "Location": "http://chmura-sd-zlecenia.s3.localhost.localstack.cloud:4566/",
+    "BucketArn": "arn:aws:s3:::chmura-sd-zlecenia"
+}
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api put-public-access-block --bucket chmura-sd-zlecenia --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api get-public-access-block --bucket chmura-sd-zlecenia
+{
+    "PublicAccessBlockConfiguration": {
+        "BlockPublicAcls": true,
+        "IgnorePublicAcls": true,
+        "BlockPublicPolicy": true,
+        "RestrictPublicBuckets": true
+    }
+}
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api put-bucket-tagging --bucket chmura-sd-zlecenia --tagging TagSet=[{Key=projekt,Value=chmura-uwb},{Key=wlasciciel,Value=sd},{Key=lab,Value=03}]
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api put-object --bucket chmura-sd-zlecenia --key student-sd/input/zamowienia.csv --body dane/zamowienia.csv --content-type text/csv --tagging wlasciciel=sd
+{
+    "ETag": "\"28994f7e5c083c8d2466e12e923b0ea8\"",
+    "ChecksumCRC64NVME": "lFA6wP6tL+Q=",
+    "ChecksumType": "FULL_OBJECT",
+    "ServerSideEncryption": "AES256"
+}
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api put-object --bucket chmura-sd-zlecenia --key kontrola/obiekt-kontrolny.csv --body dane/obiekt-kontrolny.csv --content-type text/csv --tagging wlasciciel=kontrola
+{
+    "ETag": "\"de7ba1ac27365b99650d0eb7c991cbda\"",
+    "ChecksumCRC64NVME": "II+dmh4tIDE=",
+    "ChecksumType": "FULL_OBJECT",
+    "ServerSideEncryption": "AES256"
+}
+[kod wyjscia: 0]
+
+# Potwierdzenie, ze OBIEKT KONTROLNY ISTNIEJE (odmowa nie bedzie wynikac z blednego klucza):
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api head-object --bucket chmura-sd-zlecenia --key kontrola/obiekt-kontrolny.csv
+{
+    "AcceptRanges": "bytes",
+    "LastModified": "2026-11-30T11:05:44+00:00",
+    "ContentLength": 75,
+    "ETag": "\"de7ba1ac27365b99650d0eb7c991cbda\"",
+    "ContentType": "text/csv",
+    "ServerSideEncryption": "AES256",
+    "Metadata": {},
+    "TagCount": 1
+}
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api list-objects-v2 --bucket chmura-sd-zlecenia --query Contents[].Key
+[
+    "kontrola/obiekt-kontrolny.csv",
+    "student-sd/input/zamowienia.csv"
+]
+[kod wyjscia: 0]
+
+# Rola z odczytem ograniczonym do prefiksu student-sd/
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 iam create-role --role-name lab3-reader-sd --assume-role-policy-document file://iam/trust-policy.json --tags Key=wlasciciel,Value=sd --query Role.Arn
+"arn:aws:iam::000000000000:role/lab3-reader-sd"
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 iam put-role-policy --role-name lab3-reader-sd --policy-name odczyt-student-sd --policy-document file://iam/reader-policy.json
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 iam get-role-policy --role-name lab3-reader-sd --policy-name odczyt-student-sd --query PolicyDocument
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "OdczytTylkoWlasnegoPrefiksu",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::chmura-sd-zlecenia/student-sd/*"
+        },
+        {
+            "Sid": "ListowanieTylkoWlasnegoPrefiksu",
+            "Effect": "Allow",
+            "Action": "s3:ListBucket",
+            "Resource": "arn:aws:s3:::chmura-sd-zlecenia",
+            "Condition": {
+                "StringLike": {
+                    "s3:prefix": [
+                        "student-sd/*"
+                    ]
+                }
+            }
+        }
+    ]
+}
+[kod wyjscia: 0]
+
+##### CZESC B - proby odczytu tozsamoscia READER (rola lab3-reader-sd) #####
+$ aws sts assume-role --role-arn arn:aws:iam::000000000000:role/lab3-reader-sd --role-session-name lab3-odczyt  (klucze tymczasowe ustawione)
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 sts get-caller-identity
+{
+    "UserId": "AROAQAAAAAAAKVRPUHQD3:lab3-odczyt",
+    "Account": "000000000000",
+    "Arn": "arn:aws:sts::000000000000:assumed-role/lab3-reader-sd/lab3-odczyt"
+}
+[kod wyjscia: 0]
+
+>>> ODCZYT 1: wlasny plik  s3://chmura-sd-zlecenia/student-sd/input/zamowienia.csv  (oczekiwane: sukces)
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api get-object --bucket chmura-sd-zlecenia --key student-sd/input/zamowienia.csv dowody/pobrane/zamowienia.csv
+{
+    "AcceptRanges": "bytes",
+    "LastModified": "2026-11-30T11:05:40+00:00",
+    "ContentLength": 379,
+    "ETag": "\"28994f7e5c083c8d2466e12e923b0ea8\"",
+    "ChecksumCRC64NVME": "lFA6wP6tL+Q=",
+    "ChecksumType": "FULL_OBJECT",
+    "ContentType": "text/csv",
+    "ServerSideEncryption": "AES256",
+    "Metadata": {},
+    "TagCount": 1
+}
+[kod wyjscia: 0]
+
+$ cat dowody/pobrane/zamowienia.csv
+caseId,group,scenario,sku,quantity
+O01,standard,normal,SKU-A,1
+O02,standard,normal,SKU-A,3
+O03,standard,normal,SKU-B,2
+O04,standard,normal,SKU-B,3
+O05,limit,normal,SKU-A,5
+O06,limit,normal,SKU-A,6
+O07,limit,normal,SKU-B,4
+O08,limit,normal,SKU-X,1
+O09,retry,transient_once,SKU-A,1
+O10,retry,transient_once,SKU-A,4
+O11,retry,transient_once,SKU-B,1
+O12,retry,transient_once,SKU-B,2
+Wiersze: naglowek + 12 rekordow
+
+>>> ODCZYT 2: obiekt kontrolny  s3://chmura-sd-zlecenia/kontrola/obiekt-kontrolny.csv  (oczekiwane: AccessDenied)
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api get-object --bucket chmura-sd-zlecenia --key kontrola/obiekt-kontrolny.csv dowody/pobrane/obiekt-kontrolny.csv
+{
+    "AcceptRanges": "bytes",
+    "LastModified": "2026-11-30T11:05:44+00:00",
+    "ContentLength": 75,
+    "ETag": "\"de7ba1ac27365b99650d0eb7c991cbda\"",
+    "ChecksumCRC64NVME": "II+dmh4tIDE=",
+    "ChecksumType": "FULL_OBJECT",
+    "ContentType": "text/csv",
+    "ServerSideEncryption": "AES256",
+    "Metadata": {},
+    "TagCount": 1
+}
+[kod wyjscia: 0]
+
+>>> Listowanie (osobna operacja s3:ListBucket, ograniczona warunkiem s3:prefix)
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api list-objects-v2 --bucket chmura-sd-zlecenia --prefix student-sd/ --query Contents[].Key
+[
+    "student-sd/input/zamowienia.csv"
+]
+[kod wyjscia: 0]
+
+$ aws --endpoint-url http://localhost:4566 --region eu-central-1 s3api list-objects-v2 --bucket chmura-sd-zlecenia --prefix kontrola/ --query Contents[].Key
+[
+    "kontrola/obiekt-kontrolny.csv"
+]
+[kod wyjscia: 0]
+
+=== KONIEC ===
