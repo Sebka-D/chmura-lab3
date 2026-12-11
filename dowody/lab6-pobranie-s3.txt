@@ -1,0 +1,42 @@
+=== Pobranie próbki z prywatnego S3 (MinIO z lab 3) rolą lab3-reader-sd | 2026-12-11 15:52:34 ===
+$ aws sts assume-role --role-arn arn:aws:iam::minio:role/lab3-reader-sd ...   -> sesja F8F0V6FPI7C6KUHVT11E
+$ aws s3api get-object --bucket chmura-sd-zlecenia --key student-sd/input/zamowienia.csv build/lab6/zamowienia.csv
+{
+    "ETag": "\"28994f7e5c083c8d2466e12e923b0ea8\"",
+    "ContentLength": 379
+}
+wiersze danych: 12
+
+=== Analiza: 12 wierszy -> API (świeże UUID) -> decyzje końcowe ===
+Wczytano 12 wierszy z build/lab6/zamowienia.csv
+POST O01 standard 73d8829d-8340-487c-bac7-24fef8f8ad0d -> 202
+POST O02 standard 7c62d2ff-abae-4ff8-8e6f-f6b206842572 -> 202
+POST O03 standard 4d4e7f40-3001-4864-b34f-5a8b2f38eb13 -> 202
+POST O04 standard fe9ed910-6dd6-49bf-a6fa-c60b5ec044fc -> 202
+POST O05 limit    ea894488-b6d7-44a0-9b9b-4c2420e0548f -> 202
+POST O06 limit    f451c8fe-d90f-47b6-854b-b0142a015713 -> 202
+POST O07 limit    be4ee507-f596-4eb5-ad53-a3d08dcc112b -> 202
+POST O08 limit    b45bb37f-79cb-436c-a75a-0568ca583c4d -> 202
+POST O09 retry    fd10064e-6718-429c-ae43-c9bdc87e9dc8 -> 202
+POST O10 retry    9398dcae-9e3f-4333-b7f2-035f3967547f -> 202
+POST O11 retry    e7607f50-dad0-4856-807c-0e7bd7c74ab8 -> 202
+POST O12 retry    e23a31e5-2acb-445d-ad41-765bee8a776a -> 202
+  1 s: zakończone 0/12; czekają: ['O01', 'O02', 'O03', 'O04', 'O05', 'O06', 'O07', 'O08', 'O09', 'O10', 'O11', 'O12']
+  6 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 11 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 17 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 22 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 27 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 32 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 38 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 43 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 48 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 54 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 59 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 64 s: zakończone 8/12; czekają: ['O09', 'O10', 'O11', 'O12']
+ 69 s: zakończone 12/12; czekają: []
+| Grupa | Wysłane | Zakończone | Odrzucone biznesowo | Odsetek | Przyczyny odrzuceń | Referencja | Zgodne |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| standard | 4 | 4 | 1 | **25%** | OUT_OF_STOCK ×1 | 4 / 1 / 25% | tak |
+| limit | 4 | 4 | 3 | **75%** | OUT_OF_STOCK ×2, UNKNOWN_SKU ×1 | 4 / 3 / 75% | tak |
+| retry | 4 | 4 | 0 | **0%** | – | 4 / 0 / 0% | tak |

@@ -37,8 +37,10 @@ class FakeTable:
                     ExpressionAttributeValues):
         item = self.items[Key["requestId"]]
         names, values = ExpressionAttributeNames, ExpressionAttributeValues
-        assert ConditionExpression == "#s = :from"
+        assert ConditionExpression in ("#s = :from", "#s = :from AND attribute_not_exists(transientInjectedAt)")
         if item[names["#s"]] != values[":from"]:
+            raise ConditionalCheckFailed()
+        if "attribute_not_exists(transientInjectedAt)" in ConditionExpression and "transientInjectedAt" in item:
             raise ConditionalCheckFailed()
         for part in UpdateExpression.removeprefix("SET ").split(","):
             attr, val = (x.strip() for x in part.split("="))
@@ -190,10 +192,44 @@ class WorkerTest(Base):
         self.assertEqual(out, {"batchItemFailures": [{"itemIdentifier": "bad-2"}]})
         self.assertEqual(self.table.items[RID]["status"], "COMPLETED")
 
-    def test_decision_rule(self):
-        self.assertEqual(worker.decide({"sku": "SKU-A", "quantity": 5})["decision"], "APPROVED")
-        self.assertEqual(worker.decide({"sku": "SKU-A", "quantity": 6}),
-                         {"decision": "REJECTED", "reason": "QUANTITY_LIMIT_EXCEEDED"})
+    def test_worker_uses_decision_module(self):
+        post(order(payload={"sku": "SKU-B", "quantity": 3}))
+        worker.lambda_handler({"Records": [sqs_record(RID)]}, None)
+        self.assertEqual(self.table.items[RID]["result"], {"decision": "REJECTED", "reason": "OUT_OF_STOCK"})
+
+
+class TransientOnceTest(Base):
+    def test_first_attempt_fails_second_applies_rules(self):
+        post(order(scenario="transient_once", payload={"sku": "SKU-A", "quantity": 4}))
+        out1 = worker.lambda_handler({"Records": [sqs_record(RID, "m1", "1")]}, None)
+        self.assertEqual(out1, {"batchItemFailures": [{"itemIdentifier": "m1"}]})  # wiadomość wraca do kolejki
+        self.assertEqual(self.body(get(RID))["status"], "PENDING")  # awaria przejściowa to NIE odrzucenie
+        out2 = worker.lambda_handler({"Records": [sqs_record(RID, "m1", "2")]}, None)
+        self.assertEqual(out2, {"batchItemFailures": []})
+        g = self.body(get(RID))
+        self.assertEqual((g["status"], g["result"]), ("COMPLETED", {"decision": "APPROVED", "reason": "IN_STOCK"}))
+
+    def test_signal_is_in_table_not_in_process_memory(self):
+        # druga próba w "nowym środowisku": świeży moduł nie ma żadnej pamięci poprzedniej próby
+        import importlib
+        post(order(scenario="transient_once"))
+        worker.lambda_handler({"Records": [sqs_record(RID)]}, None)
+        importlib.reload(worker)
+        handler._table = self.table
+        worker.lambda_handler({"Records": [sqs_record(RID, receive_count="2")]}, None)
+        self.assertEqual(self.table.items[RID]["status"], "COMPLETED")
+
+    def test_api_retry_with_new_message_does_not_fail_again(self):
+        # ponowienie przez API wysyła NOWĄ wiadomość (receiveCount znów 1) - znacznik w tabeli i tak działa
+        post(order(scenario="transient_once"))
+        worker.lambda_handler({"Records": [sqs_record(RID, "m1", "1")]}, None)
+        out = worker.lambda_handler({"Records": [sqs_record(RID, "m2", "1")]}, None)
+        self.assertEqual(out, {"batchItemFailures": []})
+        self.assertEqual(self.table.items[RID]["status"], "COMPLETED")
+
+    def test_normal_scenario_never_fails(self):
+        post(order())
+        self.assertEqual(worker.lambda_handler({"Records": [sqs_record(RID)]}, None), {"batchItemFailures": []})
 
 
 if __name__ == "__main__":

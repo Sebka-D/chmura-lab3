@@ -14,7 +14,7 @@ FN=chmura-sd-api; ROLE=chmura-sd-api-role
 WFN=chmura-sd-worker; WROLE=chmura-sd-worker-role
 QUEUE=chmura-sd-orders; DLQ=chmura-sd-orders-dlq
 FN_TIMEOUT=10; VISIBILITY=60   # AWS zaleca visibility timeout >= 6 x timeout funkcji
-TAGS='projekt=chmura-uwb,wlasciciel=sd,lab=05'
+TAGS='projekt=chmura-uwb,wlasciciel=sd,lab=06'
 
 echo "== DynamoDB: $TABLE (klucz partycji requestId, on-demand)"
 $A dynamodb describe-table --table-name $TABLE >/dev/null 2>&1 || $A dynamodb create-table --table-name $TABLE --billing-mode PAY_PER_REQUEST    --attribute-definitions AttributeName=requestId,AttributeType=S --key-schema AttributeName=requestId,KeyType=HASH    --tags Key=projekt,Value=chmura-uwb Key=wlasciciel,Value=sd Key=lab,Value=04 --query 'TableDescription.TableArn' --output text
@@ -39,9 +39,9 @@ for pair in "$ROLE api-role-policy.json" "$WROLE worker-role-policy.json"; do
   $A iam put-role-policy --role-name $1 --policy-name uprawnienia --policy-document file://infra/$2
 done
 
-echo "== Kod: build/function.zip (handler.py + worker.py)"
+echo "== Kod: build/function.zip (handler.py + worker.py + decision.py)"
 mkdir -p build; rm -f build/function.zip
-python -c "import zipfile; z=zipfile.ZipFile('build/function.zip','w'); [z.write('app/'+f, f) for f in ('handler.py','worker.py')]; z.close()"
+python -c "import zipfile; z=zipfile.ZipFile('build/function.zip','w'); [z.write('app/'+f, f) for f in ('handler.py','worker.py','decision.py')]; z.close()"
 
 deploy_fn() {  # deploy_fn nazwa rola handler zmienne
   if $A lambda get-function --function-name $1 >/dev/null 2>&1; then

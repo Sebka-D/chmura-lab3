@@ -1,0 +1,13 @@
+caseId,group,scenario,sku,quantity,requestId,postStatus
+O01,standard,normal,SKU-A,1,73d8829d-8340-487c-bac7-24fef8f8ad0d,202
+O02,standard,normal,SKU-A,3,7c62d2ff-abae-4ff8-8e6f-f6b206842572,202
+O03,standard,normal,SKU-B,2,4d4e7f40-3001-4864-b34f-5a8b2f38eb13,202
+O04,standard,normal,SKU-B,3,fe9ed910-6dd6-49bf-a6fa-c60b5ec044fc,202
+O05,limit,normal,SKU-A,5,ea894488-b6d7-44a0-9b9b-4c2420e0548f,202
+O06,limit,normal,SKU-A,6,f451c8fe-d90f-47b6-854b-b0142a015713,202
+O07,limit,normal,SKU-B,4,be4ee507-f596-4eb5-ad53-a3d08dcc112b,202
+O08,limit,normal,SKU-X,1,b45bb37f-79cb-436c-a75a-0568ca583c4d,202
+O09,retry,transient_once,SKU-A,1,fd10064e-6718-429c-ae43-c9bdc87e9dc8,202
+O10,retry,transient_once,SKU-A,4,9398dcae-9e3f-4333-b7f2-035f3967547f,202
+O11,retry,transient_once,SKU-B,1,e7607f50-dad0-4856-807c-0e7bd7c74ab8,202
+O12,retry,transient_once,SKU-B,2,e23a31e5-2acb-445d-ad41-765bee8a776a,202

@@ -7,6 +7,7 @@ Karty: valdemarcz/UWB. Każde laboratorium rozbudowuje to repozytorium.
 | 3 | IAM i prywatne dane w S3 | [Lab 3](#lab-3--iam-i-prywatne-dane-w-s3) |
 | 4 | HTTP API i stan w DynamoDB | [Lab 4](#lab-4--http-api-i-stan-w-dynamodb) |
 | 5 | SQS i Lambda przetwarzająca | [Lab 5](#lab-5--sqs-i-lambda-przetwarzająca) |
+| 6 | Reguły biznesowe i analiza wyników | [Lab 6](#lab-6--reguły-biznesowe-i-analiza-wyników) |
 
 # Lab 3 – IAM i prywatne dane w S3
 
@@ -115,7 +116,7 @@ tworzy HTTP API (`ENDPOINT= ACCOUNT=<id> bash infra/deploy.sh`).
 | `apiVersion` | tekst, wartość `"1.0"` (zmienna środowiskowa `API_VERSION`) |
 | Walidacja POST | poprawny JSON-obiekt; dokładnie pola `requestId`, `scenario`, `payload`; `requestId` = UUID tekstowy; `scenario` ∈ {`normal`, `transient_once`}; `payload` = dokładnie `sku` (niepusty tekst) i `quantity` (int > 0, bez `true`/`1.5`) |
 | Kody błędów | `INVALID_JSON`, `VALIDATION_ERROR` (400), `NOT_FOUND` (404), `CONFLICT` (409) |
-| Kody `reason` (od lab 6) | `IN_STOCK`, `OUT_OF_STOCK`, `QUANTITY_LIMIT_EXCEEDED`, `UNKNOWN_SKU` |
+| Kody `reason` | `IN_STOCK` (APPROVED), `OUT_OF_STOCK`, `UNKNOWN_SKU` (REJECTED); w lab. 5 tymczasowo `QUANTITY_LIMIT_EXCEEDED` |
 | Pierwszy POST | `put_item` z warunkiem `attribute_not_exists(requestId)` → **201**, stan `DRAFT`, `statusUrl` |
 | Powtórny POST, te same dane | warunek nie przechodzi → odczyt rekordu → porównanie wartości (`dict`, kolejność kluczy bez znaczenia) → **200**, jeden szkic |
 | Powtórny POST, inne dane | **409**, rekord bez zmian |
@@ -255,3 +256,84 @@ bash scripts/lab5-proby.sh                    # próby z karty -> dowody/lab5-*.
 
 **Test, który wykrywa błąd:** `test_redelivery_keeps_result_and_skips_second_final_write` wykryje usunięcie sprawdzenia
 `COMPLETED` i warunku `#s = PENDING`, bo drugie wykonanie zrobiłoby drugi zapis (`updates == 2`) i zmieniło `completedAt`.
+
+# Lab 6 – reguły biznesowe i analiza wyników
+
+## Moduł decyzji (`app/decision.py`)
+
+Czysta funkcja `decide(payload) -> {"decision", "reason"}`: bez SQS, DynamoDB i boto3. Wywołują ją
+Lambda przetwarzająca, testy i (w lab. 7) kontener. `worker.py` tylko czyta komunikat i stan, wywołuje moduł i zapisuje wynik.
+
+| Reguła (migawka `stock-2026-12`: SKU-A = 5, SKU-B = 2) | Wynik |
+| --- | --- |
+| `quantity <= dostępność` (limit włącznie) | `APPROVED / IN_STOCK` |
+| `quantity > dostępność` | `REJECTED / OUT_OF_STOCK` |
+| `sku` spoza migawki | `REJECTED / UNKNOWN_SKU` |
+
+Każde zlecenie jest rozpatrywane względem tej samej migawki: zatwierdzenia nie zmniejszają dostępności.
+Rozróżnienie trzech rzeczy: zła wartość wejściowa → **400** w API (nic nie zapisane); poprawne zlecenie ponad limit →
+**COMPLETED** z `REJECTED`; awaria przejściowa → próba przerwana, zlecenie zostaje **PENDING** i jest ponawiane.
+
+## Scenariusz `transient_once`
+
+Kolejne wywołanie Lambdy może trafić do innego środowiska wykonawczego, więc pamięć procesu nie odróżni pierwszej próby.
+Sygnałem jest **stan w DynamoDB**: atrybut `transientInjectedAt` ustawiany atomowo
+(`#s = PENDING AND attribute_not_exists(transientInjectedAt)`).
+
+1. Pierwsza próba ustawia znacznik → log `TRANSIENT_FAILURE_INJECTED` → wyjątek → rekord w `batchItemFailures`.
+2. SQS oddaje wiadomość po visibility timeout (60 s), `ApproximateReceiveCount = 2`.
+3. Druga próba widzi znacznik (warunek nie przechodzi) → zwykłe reguły → `DECISION_SAVED`.
+
+Działa także przy ponowieniu przez API (nowa wiadomość, `receiveCount` znów 1), dlatego nie polegam na `receiveCount`.
+
+## Testy (`python -m unittest discover -s tests -v`: 24 testy)
+
+- `tests/test_decision.py`: granica limitu (SKU-A 5, SKU-B 2 → APPROVED), przekroczenie (6, 3 → OUT_OF_STOCK),
+  nieznany produkt (SKU-X, `sku-a` → UNKNOWN_SKU), ta sama migawka dla kolejnych zleceń oraz cała próbka CSV → tabela referencyjna.
+- `tests/test_handler.py` (`TransientOnceTest`): 1. próba błąd i PENDING, 2. próba COMPLETED; sygnał w tabeli, nie w pamięci
+  (przeładowanie modułu); ponowienie przez API nie powoduje drugiej awarii; scenariusz `normal` nigdy nie zawodzi.
+
+**Test, który wykrywa błąd:** `test_at_limit_is_approved` wykryje pomyłkę `<` zamiast `<=` (limit włącznie).
+`test_api_retry_with_new_message_does_not_fail_again` wykryje oparcie `transient_once` na `receiveCount`.
+
+## Uruchomienie
+
+```bash
+docker compose up -d                 # LocalStack + MinIO (prywatne S3 z lab. 3)
+bash infra/deploy.sh
+bash scripts/lab6-proby.sh           # 3 przypadki + pobranie próbki rolą lab3-reader-sd + analiza 12 wierszy
+```
+
+## Wyniki
+
+**Kontrolowane przypadki** (`dowody/lab6-przypadki.txt`, zrzut `dowody/lab6-przypadki-transient.png`):
+
+| Przypadek | Dane | Wynik GET |
+| --- | --- | --- |
+| zatwierdzenie | SKU-A, 5 (granica) | `COMPLETED`, `APPROVED / IN_STOCK` |
+| odrzucenie | SKU-X, 1 | `COMPLETED`, `REJECTED / UNKNOWN_SKU` |
+| awaria przejściowa | `transient_once`, SKU-B, 2 | `COMPLETED`, `APPROVED / IN_STOCK` po 2. próbie |
+
+Logi dla ID `07f9cb9e-6d02-493c-897f-7d36e693fed3`: 15:51:15 `PROCESSING_STARTED` (receiveCount 1) →
+`TRANSIENT_FAILURE_INJECTED` → `PROCESSING_FAILED`; 15:52:18 `PROCESSING_STARTED` (receiveCount 2) → `DECISION_SAVED`.
+
+**Analiza próbki** (`dowody/lab6-analiza.md`, `lab6-mapowanie.csv`, `lab6-wyniki.csv`, zrzut `dowody/lab6-analiza.png`).
+Próbka pobrana z prywatnego S3 rolą `lab3-reader-sd` (`dowody/lab6-pobranie-s3.txt`), 12 wierszy wysłanych ze świeżymi UUID,
+mapowanie `caseId / group / requestId` zachowane, jeden odczyt końcowy na UUID.
+
+| Grupa | Zakończone | Odrzucone biznesowo | Odsetek | Przyczyny |
+| --- | --- | --- | --- | --- |
+| standard | 4 | 1 | 25% | OUT_OF_STOCK ×1 (O04: SKU-B 3 > 2) |
+| limit | 4 | 3 | **75%** | OUT_OF_STOCK ×2 (O06, O07), UNKNOWN_SKU ×1 (O08) |
+| retry | 4 | 0 | 0% | – |
+
+Pełna zgodność z tabelą referencyjną. **Ręcznie:** O07 = SKU-B, 4 > dostępność 2 → `REJECTED / OUT_OF_STOCK`, zgodnie z API.
+
+**Wniosek:** odstaje grupa **limit**. Jej wiersze leżą na granicy lub ponad dostępnością (O05 dokładnie na limicie → APPROVED,
+O06 i O07 ponad → OUT_OF_STOCK, O08 nieznany produkt). O decyzji decydują `sku` i `quantity`. `scenario=transient_once`
+w grupie retry zmienia tylko liczbę prób (każde zlecenie skończyło się po 2. próbie, ~65 s), a nie decyzję.
+
+## Na kolejny etap
+
+Moduł `app/decision.py` (do kontenera), testy, adres API (`build/api-url.txt`, po restarcie LocalStacka `bash infra/deploy.sh`),
+zakończone zlecenie `07f9cb9e-6d02-493c-897f-7d36e693fed3` (lokalny stan znika przy restarcie LocalStacka), zapis analizy w `dowody/lab6-*`.

@@ -1,0 +1,56 @@
+=== Lab 6 - kontrolowane przypadki | 2026-12-11 15:51:08 | region eu-central-1 ===
+API = http://myb31kiz7w.execute-api.localhost.localstack.cloud:4566/dev
+Reguła: dostępność SKU-A=5, SKU-B=2 (włącznie -> APPROVED), więcej -> OUT_OF_STOCK, nieznany SKU -> UNKNOWN_SKU
+
+>>> 1. Zatwierdzenie na granicy limitu: SKU-A, 5 (oczekiwane APPROVED / IN_STOCK)
+$ curl -s -i -X POST $API/requests -d '{"requestId":"ae8e0d8e-7735-41d6-872c-a12d01554657","scenario":"normal","payload":{"sku":"SKU-A","quantity":5}}'
+HTTP/1.1 202 ACCEPTED
+{"requestId": "ae8e0d8e-7735-41d6-872c-a12d01554657", "status": "PENDING", "statusUrl": "http://myb31kiz7w.execute-api.localhost.localstack.cloud:4566/dev/requests/ae8e0d8e-7735-41d6-872c-a12d01554657"}
+>>> 2. Odrzucenie: nieznany produkt SKU-X (oczekiwane REJECTED / UNKNOWN_SKU)
+$ curl -s -i -X POST $API/requests -d '{"requestId":"9e917e96-283a-4dff-a261-f8cab1df3d9f","scenario":"normal","payload":{"sku":"SKU-X","quantity":1}}'
+HTTP/1.1 202 ACCEPTED
+{"requestId": "9e917e96-283a-4dff-a261-f8cab1df3d9f", "status": "PENDING", "statusUrl": "http://myb31kiz7w.execute-api.localhost.localstack.cloud:4566/dev/requests/9e917e96-283a-4dff-a261-f8cab1df3d9f"}
+>>> 3. Awaria przejściowa: scenario=transient_once, SKU-B, 2 (1. próba błąd, potem APPROVED)
+$ curl -s -i -X POST $API/requests -d '{"requestId":"07f9cb9e-6d02-493c-897f-7d36e693fed3","scenario":"transient_once","payload":{"sku":"SKU-B","quantity":2}}'
+HTTP/1.1 202 ACCEPTED
+{"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "status": "PENDING", "statusUrl": "http://myb31kiz7w.execute-api.localhost.localstack.cloud:4566/dev/requests/07f9cb9e-6d02-493c-897f-7d36e693fed3"}
+
+>>> Odczyty stanu co 5 s (awaria przejściowa wraca do kolejki po visibility timeout 60 s)
+15:51:14  zatwierdzenie=PENDING  odrzucenie=PENDING  transient_once=PENDING
+15:51:20  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:51:26  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:51:31  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:51:37  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:51:43  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:51:48  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:51:54  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:52:00  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:52:06  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:52:11  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:52:17  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=PENDING
+15:52:23  zatwierdzenie=COMPLETED  odrzucenie=COMPLETED  transient_once=COMPLETED
+
+>>> Wyniki końcowe w API
+$ curl -s -i $API/requests/ae8e0d8e-7735-41d6-872c-a12d01554657
+HTTP/1.1 200 OK
+{"requestId": "ae8e0d8e-7735-41d6-872c-a12d01554657", "status": "COMPLETED", "apiVersion": "1.0", "result": {"decision": "APPROVED", "reason": "IN_STOCK"}}
+$ curl -s -i $API/requests/9e917e96-283a-4dff-a261-f8cab1df3d9f
+HTTP/1.1 200 OK
+{"requestId": "9e917e96-283a-4dff-a261-f8cab1df3d9f", "status": "COMPLETED", "apiVersion": "1.0", "result": {"decision": "REJECTED", "reason": "UNKNOWN_SKU"}}
+$ curl -s -i $API/requests/07f9cb9e-6d02-493c-897f-7d36e693fed3
+HTTP/1.1 200 OK
+{"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "status": "COMPLETED", "apiVersion": "1.0", "result": {"decision": "APPROVED", "reason": "IN_STOCK"}}
+
+>>> CloudWatch Logs dla transient_once 07f9cb9e-6d02-493c-897f-7d36e693fed3 - kolejne próby z tym samym ID (oba moduły, wg czasu)
+15:51:13 chmura-sd-api    {"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "stage": "POST", "result": "PENDING_SAVED"}
+15:51:13 chmura-sd-api    {"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "stage": "POST", "result": "ACCEPTED", "messageId": "adf8543d-e486-4e9e-bc1f-9140375874d4"}
+15:51:15 chmura-sd-worker {"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+15:51:15 chmura-sd-worker {"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "stage": "WORKER", "result": "TRANSIENT_FAILURE_INJECTED", "receiveCount": "1"}
+15:51:15 chmura-sd-worker {"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "stage": "WORKER", "result": "PROCESSING_FAILED", "error": "TransientError", "messageId": "adf8543d-e486-4e9e-bc1f-9140375874d4"}
+15:52:18 chmura-sd-worker {"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "2"}
+15:52:18 chmura-sd-worker {"requestId": "07f9cb9e-6d02-493c-897f-7d36e693fed3", "stage": "WORKER", "result": "DECISION_SAVED", "receiveCount": "2", "decision": "APPROVED", "reason": "IN_STOCK"}
+
+>>> CloudWatch Logs - zapis decyzji dla przypadków 1 i 2
+15:51:15 chmura-sd-worker {"requestId": "ae8e0d8e-7735-41d6-872c-a12d01554657", "stage": "WORKER", "result": "DECISION_SAVED", "receiveCount": "1", "decision": "APPROVED", "reason": "IN_STOCK"}
+15:51:15 chmura-sd-worker {"requestId": "9e917e96-283a-4dff-a261-f8cab1df3d9f", "stage": "WORKER", "result": "DECISION_SAVED", "receiveCount": "1", "decision": "REJECTED", "reason": "UNKNOWN_SKU"}
+=== KONIEC ===
