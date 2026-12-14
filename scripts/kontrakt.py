@@ -14,6 +14,15 @@ failed = 0
 
 
 def call(method, url, data=None):
+    for _ in range(6):  # 429 = limit żądań API Gateway, nie odpowiedź aplikacji
+        result = send(method, url, data)
+        if result[0] != 429:
+            break
+        time.sleep(2)
+    return result
+
+
+def send(method, url, data=None):
     req = urllib.request.Request(url, data=data.encode() if data is not None else None, method=method,
                                  headers={"Content-Type": "application/json"})
     try:

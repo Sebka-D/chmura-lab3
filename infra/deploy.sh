@@ -41,6 +41,16 @@ for pair in "$ROLE api-role-policy.json" "$WROLE worker-role-policy.json"; do
   $A iam put-role-policy --role-name $1 --policy-name uprawnienia --policy-document file://build/iam/$2
 done
 
+if [ -z "$ENDPOINT" ]; then
+  echo "== AWS: grupy logów z retencją 30 dni, odczekanie na propagację ról IAM"
+  for f in $FN $WFN; do
+    $A logs create-log-group --log-group-name /aws/lambda/$f --tags $TAGS 2>/dev/null || true
+    $A logs put-retention-policy --log-group-name /aws/lambda/$f --retention-in-days 30
+  done
+  for r in $ROLE $WROLE; do $A iam wait role-exists --role-name $r; done
+  sleep 15
+fi
+
 echo "== Kod: build/function.zip (handler, worker, decision, version)"
 mkdir -p build; rm -f build/function.zip
 python -c "import zipfile; z=zipfile.ZipFile('build/function.zip','w'); [z.write('app/'+f, f) for f in ('handler.py','worker.py','decision.py','version.py')]; z.close()"
@@ -84,6 +94,9 @@ if [ "$API_TYPE" = http ]; then
     $A apigatewayv2 create-stage --api-id $API_ID --stage-name '$default' --auto-deploy --query StageName --output text
     $A lambda add-permission --function-name $FN --statement-id apigw-invoke --action lambda:InvokeFunction        --principal apigateway.amazonaws.com --source-arn "arn:aws:execute-api:$REGION:$ACCOUNT:$API_ID/*/*" >/dev/null
   fi
+  # Adres jest publiczny, więc ograniczamy ruch (koszt i nadużycia); ponad limit API Gateway zwraca 429.
+  $A apigatewayv2 update-stage --api-id $API_ID --stage-name '$default' \
+    --default-route-settings ThrottlingRateLimit=5,ThrottlingBurstLimit=20 --query DefaultRouteSettings --output json
   URL="https://$API_ID.execute-api.$REGION.amazonaws.com"
 else
   echo "== REST API (proxy do Lambdy): $API"
