@@ -4,6 +4,7 @@ Trasy (API Gateway HTTP API - payload 2.0; lokalnie REST API - payload 1.0, obs�
   POST /requests       -> walidacja kontraktu, zapis PENDING w DynamoDB, wysyłka {"requestId"} do SQS -> 202
   GET  /requests/{id}  -> odczyt stanu po requestId (odczyt silnie spójny), dla COMPLETED także result
 """
+import base64
 import json
 import os
 import time
@@ -137,8 +138,11 @@ def plain(value):
 
 def create_request(event):
     try:
-        body = json.loads(event.get("body") or "")
-    except (json.JSONDecodeError, TypeError):
+        raw = event.get("body") or ""
+        if event.get("isBase64Encoded"):  # API Gateway koduje treść, gdy Content-Type nie jest tekstem/JSON-em
+            raw = base64.b64decode(raw)
+        body = json.loads(raw)
+    except (ValueError, TypeError):  # także błędny base64 i UTF-8
         log(None, "POST", "REJECTED_INVALID_JSON")
         return error(400, "INVALID_JSON", "Treść żądania nie jest poprawnym JSON-em.")
     try:

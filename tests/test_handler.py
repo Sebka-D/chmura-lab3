@@ -147,6 +147,13 @@ class ApiTest(Base):
         self.assertEqual(self.table.items, {})
         self.assertEqual(self.sqs.sent, [])
 
+    def test_base64_body_from_api_gateway_is_decoded(self):
+        import base64
+        raw = base64.b64encode(json.dumps(order()).encode()).decode()
+        ev = {"routeKey": "POST /requests", "body": raw, "isBase64Encoded": True, "headers": {"host": "api.test"}}
+        self.assertEqual(handler.lambda_handler(ev, None)["statusCode"], 202)
+        self.assertEqual(handler.lambda_handler({**ev, "body": "%%%"}, None)["statusCode"], 400)
+
     def test_unknown_uuid_gives_404_and_non_uuid_400(self):
         self.assertEqual(get("f8a1766e-02f3-4c22-a181-246c6263c983")["statusCode"], 404)
         self.assertEqual(get("nie-uuid")["statusCode"], 400)

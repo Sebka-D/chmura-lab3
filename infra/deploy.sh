@@ -104,7 +104,7 @@ else
     $A apigateway create-deployment --rest-api-id $API_ID --stage-name $STAGE --query id --output text
     $A lambda add-permission --function-name $FN --statement-id apigw-invoke --action lambda:InvokeFunction        --principal apigateway.amazonaws.com --source-arn "arn:aws:execute-api:$REGION:$ACCOUNT:$API_ID/*/*" >/dev/null
   fi
-  URL="http://$API_ID.execute-api.localhost.localstack.cloud:4566/$STAGE"
+  URL="http://$API_ID.execute-api.localhost.localstack.cloud:${ENDPOINT##*:}/$STAGE"
 fi
 echo "$URL" > build/api-url.txt
 echo "== GOTOWE. Adres API: $URL"
