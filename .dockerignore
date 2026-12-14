@@ -1,0 +1,6 @@
+*
+!app/
+!app/decision.py
+!app/version.py
+!app/http_app.py
+app/__pycache__
