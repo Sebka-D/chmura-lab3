@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lab 4+5 - wdrożenie: DynamoDB + SQS (z DLQ) + 2 role + Lambda API + Lambda przetwarzająca + powiązanie SQS->Lambda + API (2 trasy)
 # Uruchom z katalogu repo:  bash infra/deploy.sh      (LocalStack; dla AWS: ENDPOINT= ACCOUNT=<id> bash infra/deploy.sh)
-# Na AWS w plikach infra/*-policy.json podmień 000000000000 na numer konta.
+# Numer konta i region w politykach infra/*.json są podstawiane automatycznie (build/iam/).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 REGION=${REGION:-eu-central-1}
@@ -15,6 +15,8 @@ WFN=chmura-sd-worker; WROLE=chmura-sd-worker-role
 QUEUE=chmura-sd-orders; DLQ=chmura-sd-orders-dlq
 FN_TIMEOUT=10; VISIBILITY=60   # AWS zaleca visibility timeout >= 6 x timeout funkcji
 TAGS='projekt=chmura-uwb,wlasciciel=sd,lab=06'
+mkdir -p build/iam
+for f in api-role-policy worker-role-policy; do sed "s/000000000000/$ACCOUNT/g; s/eu-central-1/$REGION/g" infra/$f.json > build/iam/$f.json; done
 
 echo "== DynamoDB: $TABLE (klucz partycji requestId, on-demand)"
 $A dynamodb describe-table --table-name $TABLE >/dev/null 2>&1 || $A dynamodb create-table --table-name $TABLE --billing-mode PAY_PER_REQUEST    --attribute-definitions AttributeName=requestId,AttributeType=S --key-schema AttributeName=requestId,KeyType=HASH    --tags Key=projekt,Value=chmura-uwb Key=wlasciciel,Value=sd Key=lab,Value=04 --query 'TableDescription.TableArn' --output text
@@ -36,12 +38,12 @@ echo "== Role wykonawcze: $ROLE (API), $WROLE (przetwarzanie)"
 for pair in "$ROLE api-role-policy.json" "$WROLE worker-role-policy.json"; do
   set -- $pair
   $A iam get-role --role-name $1 >/dev/null 2>&1 ||   $A iam create-role --role-name $1 --assume-role-policy-document file://infra/lambda-trust.json --query Role.Arn --output text
-  $A iam put-role-policy --role-name $1 --policy-name uprawnienia --policy-document file://infra/$2
+  $A iam put-role-policy --role-name $1 --policy-name uprawnienia --policy-document file://build/iam/$2
 done
 
-echo "== Kod: build/function.zip (handler.py + worker.py + decision.py)"
+echo "== Kod: build/function.zip (handler, worker, decision, version)"
 mkdir -p build; rm -f build/function.zip
-python -c "import zipfile; z=zipfile.ZipFile('build/function.zip','w'); [z.write('app/'+f, f) for f in ('handler.py','worker.py','decision.py')]; z.close()"
+python -c "import zipfile; z=zipfile.ZipFile('build/function.zip','w'); [z.write('app/'+f, f) for f in ('handler.py','worker.py','decision.py','version.py')]; z.close()"
 
 deploy_fn() {  # deploy_fn nazwa rola handler zmienne
   if $A lambda get-function --function-name $1 >/dev/null 2>&1; then
@@ -55,9 +57,9 @@ deploy_fn() {  # deploy_fn nazwa rola handler zmienne
   $A lambda wait function-updated-v2 --function-name $1
 }
 echo "== Lambda API: $FN"
-deploy_fn $FN $ROLE handler.lambda_handler "TABLE_NAME=$TABLE,API_VERSION=1.0,QUEUE_URL=$QUEUE_URL"
+deploy_fn $FN $ROLE handler.lambda_handler "TABLE_NAME=$TABLE,QUEUE_URL=$QUEUE_URL"
 echo "== Lambda przetwarzająca: $WFN"
-deploy_fn $WFN $WROLE worker.lambda_handler "TABLE_NAME=$TABLE,API_VERSION=1.0"
+deploy_fn $WFN $WROLE worker.lambda_handler "TABLE_NAME=$TABLE"
 
 echo "== Powiązanie SQS -> $WFN (partia 5, ReportBatchItemFailures)"
 ESM=$($A lambda list-event-source-mappings --function-name $WFN --event-source-arn $QUEUE_ARN --query 'EventSourceMappings[0].UUID' --output text)

@@ -1,0 +1,94 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Testy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Testy jednostkowe
+        run: python -m unittest discover -s tests -v
+      - name: Obraz Docker - ta sama decyzja co moduł reguł
+        run: |
+          docker build --build-arg GIT_SHA=${{ github.sha }} -t rules:ci .
+          docker run -d --name rules -p 8080:8080 rules:ci
+          curl -sf --retry 10 --retry-delay 1 --retry-all-errors localhost:8080/health
+          python scripts/compare_container.py http://localhost:8080
+
+  deploy:
+    name: Wdrożenie Lambda + ECR
+    needs: test
+    # Tylko zmiany na main. Bez skonfigurowanego konta AWS (zmienna AWS_ROLE_ARN) zadanie jest pomijane.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # token OIDC -> krótkotrwałe poświadczenia AWS, bez stałych kluczy w GitHubie
+    concurrency:
+      group: deploy-main
+      cancel-in-progress: false
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-central-1' }}
+      FUNCTION: chmura-sd-api
+      ECR_REPOSITORY: chmura-sd-rules
+      API_URL: ${{ vars.API_URL }}
+      KNOWN_ID: ${{ vars.KNOWN_REQUEST_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Odczyt znanego zlecenia PRZED wdrożeniem
+        run: curl -sS -i "$API_URL/requests/$KNOWN_ID"
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Budowa i publikacja obrazu (tag = SHA commita)
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+        run: |
+          # Tagi w ECR są niezmienne: przy ponownym uruchomieniu tego samego commita obraz już istnieje.
+          if ! aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
+            docker build --platform linux/amd64 --build-arg GIT_SHA="$GITHUB_SHA" -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
+          DIGEST=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$GITHUB_SHA" \
+                   --query 'imageDetails[0].imageDigest' --output text)
+          echo "Obraz ECR: \`$ECR_REPOSITORY:$GITHUB_SHA\`, digest \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Aktualizacja kodu istniejącej Lambdy API
+        run: |
+          (cd app && zip -q ../function.zip handler.py worker.py decision.py version.py)
+          aws lambda update-function-code --function-name "$FUNCTION" --zip-file fileb://function.zip \
+            --query '{LastModified:LastModified,CodeSha256:CodeSha256}'
+          aws lambda wait function-updated-v2 --function-name "$FUNCTION"
+
+      - name: Odczyt tego samego zlecenia PO wdrożeniu (musi zwrócić wersję z commita)
+        run: |
+          EXPECTED=$(cd app && python -c "from version import API_VERSION; print(API_VERSION)")
+          for _ in $(seq 1 10); do
+            BODY=$(curl -sS "$API_URL/requests/$KNOWN_ID"); echo "$BODY"
+            if [ "$(echo "$BODY" | jq -r .apiVersion)" = "$EXPECTED" ]; then
+              echo "API po wdrożeniu: \`$BODY\`" >> "$GITHUB_STEP_SUMMARY"; exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::API nie zwraca wersji $EXPECTED"; exit 1

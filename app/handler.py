@@ -9,7 +9,8 @@ import os
 import time
 import uuid
 
-API_VERSION = os.environ.get("API_VERSION", "1.0")
+from version import API_VERSION
+
 TABLE_NAME = os.environ.get("TABLE_NAME", "chmura-sd-requests")
 QUEUE_URL = os.environ.get("QUEUE_URL", "")
 SCENARIOS = {"normal", "transient_once"}
