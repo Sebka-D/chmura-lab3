@@ -1,0 +1,86 @@
+=== Lab 8 A | 2026-12-14 21:08:48 | kontekst: kind-chmura-sd ===
+
+Obrazy z ECR (tag = SHA commita), załadowane do klastra bez numeru konta w nazwie:
+  1.1  chmura-sd-rules:da71ac0ad6c1b86168bd7b41e721d78e7e657b80  sha256:25752e65cdfaf095cc1b6ecdd605819b25204f1e07323add02983c9376476a78
+  1.2  chmura-sd-rules:a684ab3dfb6f2797e51a9219b3a3c5c80d529032  sha256:7c1f2cc13303602f4144f9566e74e083e26314bf724a1175e6f72af03771e40e
+
+##### 1. Pierwsza wersja: 1.1 #####
+$ kubectl --context kind-chmura-sd apply -f k8s/rules.yaml
+namespace/chmura-sd created
+deployment.apps/rules created
+service/rules created
+$ kubectl --context kind-chmura-sd -n chmura-sd rollout status deployment/rules --timeout=120s
+Waiting for deployment "rules" rollout to finish: 0 of 2 updated replicas are available...
+Waiting for deployment "rules" rollout to finish: 1 of 2 updated replicas are available...
+deployment "rules" successfully rolled out
+$ kubectl --context kind-chmura-sd -n chmura-sd get pods -l app=rules -o custom-columns=POD:.metadata.name,READY:.status.containerStatuses[0].ready,IMAGE:.spec.containers[0].image
+POD                      READY   IMAGE
+rules-59fd4fbf88-9qv7f   true    chmura-sd-rules:da71ac0ad6c1b86168bd7b41e721d78e7e657b80
+rules-59fd4fbf88-9xgb7   true    chmura-sd-rules:da71ac0ad6c1b86168bd7b41e721d78e7e657b80
+$ curl -X POST http://127.0.0.1:8090/decide -d '{"sku":"SKU-B","quantity":3}'   (4 razy)
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+
+##### 2. Aktualizacja do 1.2 #####
+$ kubectl --context kind-chmura-sd -n chmura-sd set image deployment/rules rules=chmura-sd-rules:a684ab3dfb6f2797e51a9219b3a3c5c80d529032
+deployment.apps/rules image updated
+$ kubectl --context kind-chmura-sd -n chmura-sd annotate deployment/rules kubernetes.io/change-cause=wersja 1.2 (commit a684ab3) --overwrite
+deployment.apps/rules annotated
+$ kubectl --context kind-chmura-sd -n chmura-sd rollout status deployment/rules --timeout=120s
+Waiting for deployment "rules" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "rules" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "rules" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "rules" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "rules" rollout to finish: 1 old replicas are pending termination...
+deployment "rules" successfully rolled out
+$ kubectl --context kind-chmura-sd -n chmura-sd get pods -l app=rules -o custom-columns=POD:.metadata.name,READY:.status.containerStatuses[0].ready,IMAGE:.spec.containers[0].image
+POD                      READY   IMAGE
+rules-7659cbc67d-fghls   true    chmura-sd-rules:a684ab3dfb6f2797e51a9219b3a3c5c80d529032
+rules-7659cbc67d-kx7xw   true    chmura-sd-rules:a684ab3dfb6f2797e51a9219b3a3c5c80d529032
+$ curl -X POST http://127.0.0.1:8090/decide -d '{"sku":"SKU-B","quantity":3}'   (4 razy)
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.2", "commit": "a684ab3dfb6f2797e51a9219b3a3c5c80d529032"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.2", "commit": "a684ab3dfb6f2797e51a9219b3a3c5c80d529032"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.2", "commit": "a684ab3dfb6f2797e51a9219b3a3c5c80d529032"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.2", "commit": "a684ab3dfb6f2797e51a9219b3a3c5c80d529032"}
+
+$ kubectl --context kind-chmura-sd -n chmura-sd rollout history deployment/rules
+deployment.apps/rules
+REVISION  CHANGE-CAUSE
+1         wersja 1.1 (commit da71ac0)
+2         wersja 1.2 (commit a684ab3)
+
+##### 3. Rollback do rewizji 1 #####
+$ kubectl --context kind-chmura-sd -n chmura-sd rollout undo deployment/rules --to-revision=1
+Warning: resource deployments/rules was previously managed with 'kubectl apply'. Rolling back will not update the kubectl.kubernetes.io/last-applied-configuration annotation, which may cause unexpected behavior on future 'kubectl apply' operations. Consider using 'kubectl apply' with your previous configuration file instead.
+deployment.apps/rules rolled back
+$ kubectl --context kind-chmura-sd -n chmura-sd rollout status deployment/rules --timeout=120s
+Waiting for deployment "rules" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "rules" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "rules" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "rules" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "rules" rollout to finish: 1 old replicas are pending termination...
+deployment "rules" successfully rolled out
+$ kubectl --context kind-chmura-sd -n chmura-sd get pods -l app=rules -o custom-columns=POD:.metadata.name,READY:.status.containerStatuses[0].ready,IMAGE:.spec.containers[0].image
+POD                      READY   IMAGE
+rules-59fd4fbf88-2hrct   true    chmura-sd-rules:da71ac0ad6c1b86168bd7b41e721d78e7e657b80
+rules-59fd4fbf88-4t5bn   true    chmura-sd-rules:da71ac0ad6c1b86168bd7b41e721d78e7e657b80
+$ curl -X POST http://127.0.0.1:8090/decide -d '{"sku":"SKU-B","quantity":3}'   (4 razy)
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+
+$ kubectl --context kind-chmura-sd -n chmura-sd rollout history deployment/rules
+deployment.apps/rules
+REVISION  CHANGE-CAUSE
+2         wersja 1.2 (commit a684ab3)
+3         wersja 1.1 (commit da71ac0)
+
+Obraz przypisany do każdej rewizji (ReplicaSet):
+$ kubectl --context kind-chmura-sd -n chmura-sd get rs -l app=rules --sort-by=.metadata.annotations.deployment\.kubernetes\.io/revision -o custom-columns=REWIZJA:.metadata.annotations.deployment\.kubernetes\.io/revision,PODY:.spec.replicas,OBRAZ:.spec.template.spec.containers[0].image
+REWIZJA   PODY   OBRAZ
+2         0      chmura-sd-rules:a684ab3dfb6f2797e51a9219b3a3c5c80d529032
+3         2      chmura-sd-rules:da71ac0ad6c1b86168bd7b41e721d78e7e657b80
+=== KONIEC: 1.1 -> 1.2 -> 1.1, decyzja bez zmian ===

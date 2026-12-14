@@ -1,0 +1,62 @@
+# Moduł reguł zamówień w Kubernetesie. Tag obrazu = SHA commita, ten sam co w ECR:
+#   1.1 = da71ac0ad6c1b86168bd7b41e721d78e7e657b80
+#   1.2 = a684ab3dfb6f2797e51a9219b3a3c5c80d529032
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chmura-sd
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rules
+  namespace: chmura-sd
+  labels: {app: rules, projekt: chmura-uwb, wlasciciel: sd}
+  annotations:
+    kubernetes.io/change-cause: "wersja 1.1 (commit da71ac0)"
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: {app: rules}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}   # nowy pod musi być gotowy, zanim zniknie stary
+  template:
+    metadata:
+      labels: {app: rules}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: rules
+          image: chmura-sd-rules:da71ac0ad6c1b86168bd7b41e721d78e7e657b80
+          imagePullPolicy: Never   # obrazy z ECR są załadowane do klastra (kind load), klaster nie ma dostępu do rejestru
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rules
+  namespace: chmura-sd
+spec:
+  type: NodePort
+  selector: {app: rules}
+  ports:
+    - {name: http, port: 80, targetPort: http, nodePort: 30080}

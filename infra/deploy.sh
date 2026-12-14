@@ -13,7 +13,7 @@ TABLE=chmura-sd-requests; API=chmura-sd-http-api
 FN=chmura-sd-api; ROLE=chmura-sd-api-role
 WFN=chmura-sd-worker; WROLE=chmura-sd-worker-role
 QUEUE=chmura-sd-orders; DLQ=chmura-sd-orders-dlq
-FN_TIMEOUT=10; VISIBILITY=60   # AWS zaleca visibility timeout >= 6 x timeout funkcji
+FN_TIMEOUT=10; FN_MEMORY=512; VISIBILITY=60   # 512 MB: przy 128 MB zimny start (boto3) trwał 7 s; AWS zaleca visibility timeout >= 6 x timeout funkcji
 TAGS='projekt=chmura-uwb,wlasciciel=sd,lab=06'
 mkdir -p build/iam
 for f in api-role-policy worker-role-policy; do sed "s/000000000000/$ACCOUNT/g; s/eu-central-1/$REGION/g" infra/$f.json > build/iam/$f.json; done
@@ -59,9 +59,9 @@ deploy_fn() {  # deploy_fn nazwa rola handler zmienne
   if $A lambda get-function --function-name $1 >/dev/null 2>&1; then
     $A lambda update-function-code --function-name $1 --zip-file fileb://build/function.zip --query LastModified --output text
     $A lambda wait function-updated-v2 --function-name $1
-    $A lambda update-function-configuration --function-name $1 --handler $3 --timeout $FN_TIMEOUT        --environment "Variables={$4}" --query LastModified --output text
+    $A lambda update-function-configuration --function-name $1 --handler $3 --timeout $FN_TIMEOUT --memory-size $FN_MEMORY        --environment "Variables={$4}" --query LastModified --output text
   else
-    $A lambda create-function --function-name $1 --runtime python3.12 --handler $3        --role arn:aws:iam::$ACCOUNT:role/$2 --zip-file fileb://build/function.zip --timeout $FN_TIMEOUT        --environment "Variables={$4}" --tags $TAGS --query FunctionArn --output text
+    $A lambda create-function --function-name $1 --runtime python3.12 --handler $3        --role arn:aws:iam::$ACCOUNT:role/$2 --zip-file fileb://build/function.zip --timeout $FN_TIMEOUT --memory-size $FN_MEMORY        --environment "Variables={$4}" --tags $TAGS --query FunctionArn --output text
   fi
   $A lambda wait function-active-v2 --function-name $1
   $A lambda wait function-updated-v2 --function-name $1

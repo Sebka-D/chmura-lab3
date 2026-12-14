@@ -9,8 +9,9 @@ Karty: valdemarcz/UWB. Każde laboratorium rozbudowuje to repozytorium.
 | 5 | SQS i Lambda przetwarzająca | [Lab 5](#lab-5--sqs-i-lambda-przetwarzająca) |
 | 6 | Reguły biznesowe i analiza wyników | [Lab 6](#lab-6--reguły-biznesowe-i-analiza-wyników) |
 | 7 | Docker i wdrożenie z GitHub Actions | [Lab 7](#lab-7--docker-i-wdrożenie-z-github-actions) |
+| 8 | Kubernetes, rollback i odbiór | [Lab 8](#lab-8--kubernetes-rollback-i-odbiór) |
 
-Opis projektu numeruje te etapy od 1 (etap 1 = Lab 3, etap 5 = Lab 7). Zgodność działającego API ze wspólnym kontraktem
+Opis projektu numeruje te etapy od 1 (etap 1 = Lab 3, etap 6 = Lab 8). Zgodność działającego API ze wspólnym kontraktem
 sprawdza `python scripts/kontrakt.py <adres API>`.
 
 # Lab 3 – IAM i prywatne dane w S3
@@ -419,3 +420,66 @@ Alarm kosztów `chmura-sd-alarm`: 1 i 5 USD. Po odbiorze projektu: `bash infra/s
 ## Na kolejny etap
 
 Obrazy z ECR w wersjach 1.1 i 1.2 (powyższe tagi): wdrożenie 1.1 → 1.2 → powrót do 1.1 w lokalnym Kubernetesie.
+
+# Lab 8 – Kubernetes, rollback i odbiór
+
+## Część A – lokalny klaster
+
+Klaster `kind` (Kubernetes 1.36 w Dockerze), kontekst `kind-chmura-sd`; skrypt przerywa pracę, gdy aktywny jest inny kontekst.
+Manifesty: `k8s/kind-cluster.yaml`, `k8s/rules.yaml` (Namespace, Deployment z 2 podami, Service NodePort → `http://127.0.0.1:8090`).
+
+```bash
+kind create cluster --config k8s/kind-cluster.yaml --wait 180s
+bash scripts/lab8-k8s.sh
+```
+
+| Krok | Rewizja | Obraz (commit) | Odpowiedź dla `SKU-B, 3` |
+| --- | --- | --- | --- |
+| `kubectl apply` | 1 | `da71ac0` | 1.1, `REJECTED / OUT_OF_STOCK` |
+| `kubectl set image` | 2 | `a684ab3` | 1.2, `REJECTED / OUT_OF_STOCK` |
+| `kubectl rollout undo --to-revision=1` | 3 (dawna 1) | `da71ac0` | 1.1, `REJECTED / OUT_OF_STOCK` |
+
+- **Dostęp do obrazów:** pobrane z prywatnego ECR i załadowane do klastra (`kind load`), więc klaster nie potrzebuje hasła do
+  rejestru. `imagePullPolicy: Never` gwarantuje, że działa dokładnie ten obraz. Tag to nadal SHA commita.
+- **Aktualizacja bez przerwy:** `maxUnavailable: 0` i `readinessProbe`, stary pod znika dopiero, gdy nowy jest gotowy.
+- Każde żądanie wysyłam 4 razy po zniknięciu starych podów i sprawdzam wersję w odpowiedzi, bo `Ready` nie mówi, która wersja działa.
+- Po `rollout undo` klaster różni się od manifestu tylko wtedy, gdy w pliku jest nowsza wersja. Tu `k8s/rules.yaml` wskazuje 1.1.
+
+Dowód: `dowody/lab8-k8s.txt`, zrzut `dowody/lab8-k8s.png`.
+
+## Część B – pokaz na AWS
+
+`bash scripts/lab8-aws.sh` tworzy zlecenie z nowym UUID i pokazuje to samo ID w odpowiedziach API, logach obu funkcji i tabeli.
+Dowód: `dowody/aws/lab8-pokaz.txt`, zrzut `dowody/aws/lab8-pokaz.png`. Wersja `1.2`, wdrożona przebiegiem
+[49364140035](https://github.com/Sebka-D/chmura-lab3/actions/runs/49364140035).
+
+| Pytanie | Odpowiedź |
+| --- | --- |
+| Kto wysłał wiadomość? | `chmura-sd-api` w roli `chmura-sd-api-role` (`sqs:SendMessage`) |
+| Kto obsłużył kolejkę? | `chmura-sd-worker` w roli `chmura-sd-worker-role` (`ReceiveMessage`, `DeleteMessage`) |
+| Gdzie jest stan końcowy? | DynamoDB `chmura-sd-requests`, zapis warunkowy `PENDING → COMPLETED` |
+| Co po przerwaniu między zapisem a potwierdzeniem SQS? | Rekord zostaje `PENDING`, klient nie dostaje 202 (503 albo brak odpowiedzi) i ponawia z tym samym ID. API wysyła komunikat jeszcze raz. Jeśli pierwszy jednak dotarł, worker pominie powtórkę, bo rekord jest już `COMPLETED`. |
+
+**Słaby punkt:** gdy klient nie ponowi żądania, zlecenie może zostać w `PENDING` bez komunikatu. Rozwiązaniem byłby wzorzec outbox
+(np. DynamoDB Streams) albo okresowe wysyłanie starych `PENDING`.
+
+**Test, który daje podstawę do uznania zmiany:** `test_at_limit_is_approved`. Zamiana `>` na `>=` w regule odrzuciłaby zamówienie równe
+dostępności. Ten błąd został zatrzymany w
+[przebiegu 49240623402](https://github.com/Sebka-D/chmura-lab3/actions/runs/49240623402), wdrożenie się nie uruchomiło.
+
+Funkcje mają 512 MB pamięci: przy 128 MB zimny start funkcji przetwarzającej trwał 6,5 s przy limicie 10 s, teraz 1,4 s.
+
+Obie części na odbiorze uruchamia `POKAZ.cmd` (Docker Desktop włączony, zalogowane AWS CLI); wyniki trafiają do `build/lab8/`, a nie do dowodów.
+
+## Rozszerzenie – odzyskanie zlecenia z DLQ
+
+`bash scripts/lab8-dlq.sh` (dowód `dowody/aws/lab8-dlq.txt`): funkcja przetwarzająca dostaje nazwę nieistniejącej tabeli → 3 nieudane
+próby co 60 s → komunikat w `chmura-sd-orders-dlq`, zlecenie nadal `PENDING` → przywrócenie konfiguracji → przeniesienie komunikatu
+z DLQ do kolejki → to samo ID `COMPLETED`.
+
+## Po odbiorze
+
+```bash
+kind delete cluster --name chmura-sd
+POTWIERDZAM=tak bash infra/sprzatanie-aws.sh
+```

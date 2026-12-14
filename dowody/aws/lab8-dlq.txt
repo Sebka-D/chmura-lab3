@@ -1,0 +1,29 @@
+=== Lab 8, rozszerzenie DLQ | 2026-12-14 21:10:37 ===
+ID: 5065f6a7-214f-44c3-a216-c632f6f51a44
+
+>>> 1. Awaria: worker dostaje tabelę chmura-sd-brak
+HTTP/1.1 202 Accepted
+{"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "status": "PENDING", "statusUrl": "$API/requests/5065f6a7-214f-44c3-a216-c632f6f51a44"}
+
+>>> 2. Czekam na 3 nieudane próby (co 60 s)
+21:14:02 komunikaty w DLQ: 1
+{"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "status": "PENDING", "apiVersion": "1.2"}
+
+>>> 3. Naprawa: worker dostaje tabelę chmura-sd-requests
+>>> 4. Przeniesienie komunikatów z DLQ do kolejki głównej
+zadanie uruchomione
+
+>>> 5. Wynik dla tego samego ID
+{"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "status": "COMPLETED", "apiVersion": "1.2", "result": {"decision": "APPROVED", "reason": "IN_STOCK"}}
+
+>>> CloudWatch Logs
+21:10:43 chmura-sd-api    {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "POST", "result": "PENDING_SAVED"}
+21:10:43 chmura-sd-api    {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "POST", "result": "ACCEPTED", "messageId": "230cbaff-096a-481f-b51f-411a0fb08727"}
+21:10:43 chmura-sd-worker {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+21:10:49 chmura-sd-worker {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "WORKER", "result": "PROCESSING_FAILED", "error": "ClientError", "messageId": "230cbaff-096a-481f-b51f-411a0fb08727"}
+21:11:43 chmura-sd-worker {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "2"}
+21:11:43 chmura-sd-worker {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "WORKER", "result": "PROCESSING_FAILED", "error": "ClientError", "messageId": "230cbaff-096a-481f-b51f-411a0fb08727"}
+21:12:43 chmura-sd-worker {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "3"}
+21:12:43 chmura-sd-worker {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "WORKER", "result": "PROCESSING_FAILED", "error": "ClientError", "messageId": "230cbaff-096a-481f-b51f-411a0fb08727"}
+21:14:09 chmura-sd-worker {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+21:14:16 chmura-sd-worker {"requestId": "5065f6a7-214f-44c3-a216-c632f6f51a44", "stage": "WORKER", "result": "DECISION_SAVED", "receiveCount": "1", "decision": "APPROVED", "reason": "IN_STOCK"}

@@ -1,0 +1,33 @@
+=== Lab 8 B na AWS | 2026-12-14 21:15:07 | eu-central-1 ===
+Nowe ID: aec0ba4c-89dc-4496-859e-1118d672b432
+
+>>> POST /requests
+{"requestId":"aec0ba4c-89dc-4496-859e-1118d672b432","scenario":"normal","payload":{"sku":"SKU-A","quantity":5}}
+HTTP/1.1 202 Accepted
+{"requestId": "aec0ba4c-89dc-4496-859e-1118d672b432", "status": "PENDING", "statusUrl": "$API/requests/aec0ba4c-89dc-4496-859e-1118d672b432"}
+
+>>> GET /requests/aec0ba4c-89dc-4496-859e-1118d672b432
+HTTP/1.1 200 OK
+{"requestId": "aec0ba4c-89dc-4496-859e-1118d672b432", "status": "COMPLETED", "apiVersion": "1.2", "result": {"decision": "APPROVED", "reason": "IN_STOCK"}}
+
+>>> Ponowienie tego samego zlecenia: 200 i zachowany wynik
+HTTP/1.1 200 OK
+{"requestId": "aec0ba4c-89dc-4496-859e-1118d672b432", "status": "COMPLETED", "statusUrl": "$API/requests/aec0ba4c-89dc-4496-859e-1118d672b432", "result": {"decision": "APPROVED", "reason": "IN_STOCK"}}
+
+>>> CloudWatch Logs dla tego ID (API i funkcja przetwarzająca)
+21:15:09 chmura-sd-api    {"requestId": "aec0ba4c-89dc-4496-859e-1118d672b432", "stage": "POST", "result": "PENDING_SAVED"}
+21:15:09 chmura-sd-api    {"requestId": "aec0ba4c-89dc-4496-859e-1118d672b432", "stage": "POST", "result": "ACCEPTED", "messageId": "9795e3cc-1283-4a04-93bb-7c8f637a8e6b"}
+21:15:09 chmura-sd-worker {"requestId": "aec0ba4c-89dc-4496-859e-1118d672b432", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+21:15:10 chmura-sd-worker {"requestId": "aec0ba4c-89dc-4496-859e-1118d672b432", "stage": "WORKER", "result": "DECISION_SAVED", "receiveCount": "1", "decision": "APPROVED", "reason": "IN_STOCK"}
+21:15:12 chmura-sd-api    {"requestId": "aec0ba4c-89dc-4496-859e-1118d672b432", "stage": "POST", "result": "DUPLICATE_ALREADY_COMPLETED"}
+
+>>> Role funkcji
+chmura-sd-api -> chmura-sd-api-role
+chmura-sd-worker -> chmura-sd-worker-role
+
+>>> Rekord w DynamoDB (stan końcowy)
+{"status":"COMPLETED","decision":"APPROVED","reason":"IN_STOCK"}
+
+>>> Wdrożona wersja: apiVersion 1.2
+Przebieg: https://github.com/Sebka-D/chmura-lab3/actions/runs/49364140035
+Commit:   a684ab3dfb6f2797e51a9219b3a3c5c80d529032
