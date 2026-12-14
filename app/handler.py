@@ -17,6 +17,7 @@ QUEUE_URL = os.environ.get("QUEUE_URL", "")
 SCENARIOS = {"normal", "transient_once"}
 TOP_FIELDS = {"requestId", "scenario", "payload"}
 PAYLOAD_FIELDS = {"sku", "quantity"}
+MAX_QUANTITY = 10**38 - 1  # DynamoDB przechowuje liczby z dokładnością do 38 cyfr
 
 _table = None
 _sqs = None
@@ -90,7 +91,7 @@ def validate(body):
         raise ValidationError(f"Brak wymaganych pól: {sorted(missing)}.")
     if not is_uuid(body["requestId"]):
         raise ValidationError("requestId musi być UUID w postaci tekstowej.")
-    if body["scenario"] not in SCENARIOS:
+    if not isinstance(body["scenario"], str) or body["scenario"] not in SCENARIOS:
         raise ValidationError("scenario musi mieć wartość 'normal' lub 'transient_once'.")
     payload = body["payload"]
     if not isinstance(payload, dict):
@@ -101,8 +102,14 @@ def validate(body):
     sku = payload.get("sku")
     if not isinstance(sku, str) or not sku.strip():
         raise ValidationError("payload.sku musi być niepustym tekstem.")
+    try:
+        sku.encode("utf-8")
+    except UnicodeEncodeError:  # np. samotny surogat "\\ud800" - DynamoDB go nie zapisze
+        raise ValidationError("payload.sku zawiera niepoprawne znaki Unicode.") from None
     if not is_positive_int(payload.get("quantity")):
         raise ValidationError("payload.quantity musi być dodatnią liczbą całkowitą.")
+    if payload["quantity"] > MAX_QUANTITY:
+        raise ValidationError("payload.quantity może mieć najwyżej 38 cyfr.")
     return body["requestId"].lower(), body["scenario"], {"sku": sku, "quantity": payload["quantity"]}
 
 

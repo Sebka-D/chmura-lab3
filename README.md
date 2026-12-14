@@ -8,6 +8,10 @@ Karty: valdemarcz/UWB. Każde laboratorium rozbudowuje to repozytorium.
 | 4 | HTTP API i stan w DynamoDB | [Lab 4](#lab-4--http-api-i-stan-w-dynamodb) |
 | 5 | SQS i Lambda przetwarzająca | [Lab 5](#lab-5--sqs-i-lambda-przetwarzająca) |
 | 6 | Reguły biznesowe i analiza wyników | [Lab 6](#lab-6--reguły-biznesowe-i-analiza-wyników) |
+| 7 | Docker i wdrożenie z GitHub Actions | [Lab 7](#lab-7--docker-i-wdrożenie-z-github-actions) |
+
+Opis projektu numeruje te etapy od 1 (etap 1 = Lab 3, etap 5 = Lab 7). Zgodność działającego API ze wspólnym kontraktem
+sprawdza `python scripts/kontrakt.py <adres API>`.
 
 # Lab 3 – IAM i prywatne dane w S3
 
@@ -113,9 +117,9 @@ tworzy HTTP API (`ENDPOINT= ACCOUNT=<id> bash infra/deploy.sh`).
 
 | Element | Decyzja |
 | --- | --- |
-| `apiVersion` | tekst, wartość `"1.0"` (zmienna środowiskowa `API_VERSION`) |
-| Walidacja POST | poprawny JSON-obiekt; dokładnie pola `requestId`, `scenario`, `payload`; `requestId` = UUID tekstowy; `scenario` ∈ {`normal`, `transient_once`}; `payload` = dokładnie `sku` (niepusty tekst) i `quantity` (int > 0, bez `true`/`1.5`) |
-| Kody błędów | `INVALID_JSON`, `VALIDATION_ERROR` (400), `NOT_FOUND` (404), `CONFLICT` (409) |
+| `apiVersion` | tekst, np. `"1.1"`; od Lab 7 stała w `app/version.py` (wcześniej zmienna środowiskowa) |
+| Walidacja POST | poprawny JSON-obiekt; dokładnie pola `requestId`, `scenario`, `payload`; `requestId` = UUID tekstowy; `scenario` ∈ {`normal`, `transient_once`}; `payload` = dokładnie `sku` (niepusty tekst) i `quantity` (int > 0, najwyżej 38 cyfr, bez `true`/`1.5`) |
+| Kody błędów | `INVALID_JSON`, `VALIDATION_ERROR` (400), `NOT_FOUND` (404), `CONFLICT` (409), od Lab 5 `QUEUE_UNAVAILABLE` (503) |
 | Kody `reason` | `IN_STOCK` (APPROVED), `OUT_OF_STOCK`, `UNKNOWN_SKU` (REJECTED); w lab. 5 tymczasowo `QUANTITY_LIMIT_EXCEEDED` |
 | Pierwszy POST | `put_item` z warunkiem `attribute_not_exists(requestId)` → **201**, stan `DRAFT`, `statusUrl` |
 | Powtórny POST, te same dane | warunek nie przechodzi → odczyt rekordu → porównanie wartości (`dict`, kolejność kluczy bez znaczenia) → **200**, jeden szkic |
@@ -366,7 +370,7 @@ python scripts/compare_container.py http://localhost:8080   # kontener a moduł,
 
 ## Pipeline (`.github/workflows/ci-cd.yml`)
 
-- `test` – przy PR i na `main`: 29 testów, budowa obrazu, porównanie kontenera z modułem.
+- `test` – przy PR i na `main`: testy jednostkowe, budowa obrazu, porównanie kontenera z modułem.
 - `deploy-local` – tylko `main` i tylko po udanym `test`: kontrola tokena OIDC, obraz do GHCR, aktualizacja Lambdy,
   odczyt tego samego zlecenia przed i po (`scripts/ci-wdrozenie.sh`). Przebieg kończy się błędem, gdy wersja się nie zmieni
   na oczekiwaną albo zmieni się wynik zlecenia.
