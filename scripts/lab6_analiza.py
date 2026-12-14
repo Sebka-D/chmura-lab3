@@ -1,6 +1,6 @@
 """Lab 6 - analiza próbki: 12 wierszy CSV -> działające API (świeże UUID) -> decyzje końcowe -> odsetki odrzuceń.
 
-Użycie:  python scripts/lab6_analiza.py <plik.csv pobrany z S3> <adres API>
+Użycie:  python scripts/lab6_analiza.py <plik.csv pobrany z S3> <adres API> [katalog wyników]
 Wyniki:
   dowody/lab6-mapowanie.csv  caseId, group, scenario, sku, quantity, requestId, kod odpowiedzi POST
   dowody/lab6-wyniki.csv     + końcowy status, decision, reason (jeden odczyt GET na UUID)
@@ -21,9 +21,19 @@ REFERENCE = {"standard": (4, 1), "limit": (4, 3), "retry": (4, 0)}  # zakończon
 NEGATIVE = {"REJECTED", "DECLINED"}
 TIMEOUT_S = 300
 POLL_S = 5
+OUT = sys.argv[3] if len(sys.argv) > 3 else "dowody"  # katalog wyników (AWS: dowody/aws)
 
 
 def call(method, url, body=None):
+    for _ in range(6):  # 429 = limit żądań API Gateway
+        result = send(method, url, body)
+        if result[0] != 429:
+            break
+        time.sleep(2)
+    return result
+
+
+def send(method, url, body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
     try:
@@ -45,7 +55,7 @@ def main(csv_path, api):
                 "payload": {"sku": r["sku"], "quantity": int(r["quantity"])}}
         r["postStatus"], _ = call("POST", f"{api}/requests", body)
         print(f"POST {r['caseId']} {r['group']:8} {r['requestId']} -> {r['postStatus']}")
-    with open("dowody/lab6-mapowanie.csv", "w", newline="", encoding="utf-8") as f:
+    with open(f"{OUT}/lab6-mapowanie.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, ["caseId", "group", "scenario", "sku", "quantity", "requestId", "postStatus"])
         w.writeheader()
         w.writerows({k: r[k] for k in w.fieldnames} for r in rows)
@@ -74,7 +84,7 @@ def main(csv_path, api):
             code, body = call("GET", f"{api}/requests/{r['requestId']}")
             r["status"] = body.get("status", f"HTTP {code}")
             r["decision"] = r["reason"] = ""
-    with open("dowody/lab6-wyniki.csv", "w", newline="", encoding="utf-8") as f:
+    with open(f"{OUT}/lab6-wyniki.csv", "w", newline="", encoding="utf-8") as f:
         fields = ["caseId", "group", "scenario", "sku", "quantity", "requestId", "postStatus", "status",
                   "decision", "reason"]
         w = csv.DictWriter(f, fields)
@@ -97,7 +107,7 @@ def main(csv_path, api):
                 s["reasons"][r["reason"]] = s["reasons"].get(r["reason"], 0) + 1
 
     lines = ["# Lab 6 – analiza wyników próbki", "",
-             f"Wygenerowano: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}  |  API: `{api}`  |  "
+             f"Wygenerowano: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}  |  API: `{api if OUT == 'dowody' else 'AWS HTTP API, eu-central-1'}`  |  "
              f"próbka: `s3://chmura-sd-zlecenia/student-sd/input/zamowienia.csv`", "",
              "## Tabela liczebności", "",
              "| Grupa | Wysłane | Zakończone | Odrzucone biznesowo | Odsetek | Przyczyny odrzuceń | Referencja | Zgodne |",
@@ -143,7 +153,7 @@ def main(csv_path, api):
               "prób, ale nie na decyzję, bo po ponowieniu stosowane są zwykłe reguły (ilości 1–4 dla SKU-A i 1–2 "
               "dla SKU-B mieszczą się w limitach).",
               "", f"Zgodność z tabelą referencyjną: **{'pełna' if all_ok and not missing else 'BRAK - patrz wyżej'}**."]
-    with open("dowody/lab6-analiza.md", "w", encoding="utf-8") as f:
+    with open(f"{OUT}/lab6-analiza.md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines[6:6 + 2 + len(stats)]))
     return 0 if all_ok and not missing else 1

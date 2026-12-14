@@ -1,0 +1,38 @@
+=== AWS eu-central-1 | 2026-12-14 20:39:10 ===
+
+>>> Zlecenie SKU-B, 3 i odczyty
+HTTP/1.1 202 Accepted
+{"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "status": "PENDING", "statusUrl": "$API/requests/3e8dfdaa-419f-46ae-b3fa-390e3d686fa6"}
+{"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "status": "COMPLETED", "apiVersion": "1.1", "result": {"decision": "REJECTED", "reason": "OUT_OF_STOCK"}}
+{"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "status": "COMPLETED", "apiVersion": "1.1", "result": {"decision": "REJECTED", "reason": "OUT_OF_STOCK"}}
+
+>>> Powtórne dostarczenie tego samego komunikatu do SQS (zlecenie już zakończone)
+1e209ad9-2c09-49fc-b2c9-e5e93b562561
+
+>>> transient_once: SKU-B, 2
+HTTP/1.1 202 Accepted
+{"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "status": "PENDING", "statusUrl": "$API/requests/71a54b1a-47db-4505-b1f0-94bd9a7df503"}
+{"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "status": "COMPLETED", "apiVersion": "1.1", "result": {"decision": "APPROVED", "reason": "IN_STOCK"}}
+
+>>> CloudWatch Logs: 3e8dfdaa-419f-46ae-b3fa-390e3d686fa6
+20:39:10 chmura-sd-api    {"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "stage": "POST", "result": "PENDING_SAVED"}
+20:39:10 chmura-sd-api    {"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "stage": "POST", "result": "ACCEPTED", "messageId": "0ee51b7d-b502-414c-82e1-76941c8c7851"}
+20:39:10 chmura-sd-worker {"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+20:39:10 chmura-sd-worker {"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "stage": "WORKER", "result": "DECISION_SAVED", "receiveCount": "1", "decision": "REJECTED", "reason": "OUT_OF_STOCK"}
+20:39:13 chmura-sd-worker {"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+20:39:13 chmura-sd-worker {"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "stage": "WORKER", "result": "SKIP_ALREADY_COMPLETED", "decision": "REJECTED"}
+
+>>> CloudWatch Logs: 71a54b1a-47db-4505-b1f0-94bd9a7df503
+20:39:13 chmura-sd-api    {"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "stage": "POST", "result": "PENDING_SAVED"}
+20:39:13 chmura-sd-api    {"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "stage": "POST", "result": "ACCEPTED", "messageId": "ab076b59-4ea4-4833-a7a9-9611e9819e5c"}
+20:39:13 chmura-sd-worker {"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "1"}
+20:39:13 chmura-sd-worker {"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "stage": "WORKER", "result": "TRANSIENT_FAILURE_INJECTED", "receiveCount": "1"}
+20:39:13 chmura-sd-worker {"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "stage": "WORKER", "result": "PROCESSING_FAILED", "error": "TransientError", "messageId": "ab076b59-4ea4-4833-a7a9-9611e9819e5c"}
+20:40:13 chmura-sd-worker {"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "stage": "WORKER", "result": "PROCESSING_STARTED", "receiveCount": "2"}
+20:40:14 chmura-sd-worker {"requestId": "71a54b1a-47db-4505-b1f0-94bd9a7df503", "stage": "WORKER", "result": "DECISION_SAVED", "receiveCount": "2", "decision": "APPROVED", "reason": "IN_STOCK"}
+
+>>> Wynik po powtórnym dostarczeniu bez zmian:
+{"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "status": "COMPLETED", "apiVersion": "1.1", "result": {"decision": "REJECTED", "reason": "OUT_OF_STOCK"}}
+
+>>> Kolejka błędów (DLQ), liczba komunikatów:
+0

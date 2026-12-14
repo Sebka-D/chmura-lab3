@@ -22,8 +22,9 @@ else
 fi
 aws iam put-role-policy --role-name $ROLE --policy-name wdrozenie --policy-document file://build/iam/github-role-policy.json
 
-echo "Zmienne repozytorium GitHub (to nie są sekrety):"
-echo "  gh variable set AWS_ROLE_ARN --body arn:aws:iam::$ACCOUNT:role/$ROLE"
+echo "Konfiguracja repozytorium GitHub (numer konta i adres API jako sekrety, żeby nie było ich w publicznych logach):"
+echo "  gh secret set AWS_ACCOUNT_ID            # numer konta AWS"
+echo "  gh secret set API_URL < build/api-url.txt"
 echo "  gh variable set AWS_REGION --body $REGION"
-echo "  gh variable set API_URL --body $(tr -d '\r' < build/api-url.txt)"
 echo "  gh variable set KNOWN_REQUEST_ID --body <UUID zakończonego zlecenia>"
+echo "  gh variable set AWS_DEPLOY --body true  # włącza wdrożenie na AWS"

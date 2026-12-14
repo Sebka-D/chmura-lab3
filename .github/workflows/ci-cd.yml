@@ -27,10 +27,11 @@ jobs:
           curl -sf --retry 10 --retry-delay 1 --retry-all-errors localhost:8080/health
           python scripts/compare_container.py http://localhost:8080
 
+  # Wariant bez konta AWS: działa, gdy zmienna repozytorium AWS_DEPLOY nie ma wartości "true".
   deploy-local:
     name: Obraz GHCR + wdrożenie Lambdy (LocalStack)
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -83,12 +84,11 @@ jobs:
           path: artefakty/
           retention-days: 90
 
-  # Wariant docelowy na koncie AWS (OIDC + ECR). Uruchomi się po ustawieniu zmiennych z infra/setup-cicd.sh.
+  # Wdrożenie na konto AWS (OIDC + ECR). Włącza je zmienna AWS_DEPLOY=true (infra/setup-cicd.sh).
   deploy:
     name: Wdrożenie AWS - Lambda + ECR
     needs: test
-    # Tylko zmiany na main. Bez skonfigurowanego konta AWS (zmienna AWS_ROLE_ARN) zadanie jest pomijane.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -100,7 +100,7 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION || 'eu-central-1' }}
       FUNCTION: chmura-sd-api
       ECR_REPOSITORY: chmura-sd-rules
-      API_URL: ${{ vars.API_URL }}
+      API_URL: ${{ secrets.API_URL }}   # sekret tylko po to, by adres nie był w publicznych logach
       KNOWN_ID: ${{ vars.KNOWN_REQUEST_ID }}
     steps:
       - uses: actions/checkout@v7
@@ -109,11 +109,12 @@ jobs:
           python-version: "3.12"
 
       - name: Odczyt znanego zlecenia PRZED wdrożeniem
-        run: curl -sS -i "$API_URL/requests/$KNOWN_ID"
+        run: curl -sSf "$API_URL/requests/$KNOWN_ID" | tee przed.json
 
       - uses: aws-actions/configure-aws-credentials@v6
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/chmura-sd-github-deploy
+          mask-aws-account-id: true
           aws-region: ${{ env.AWS_REGION }}
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
@@ -144,7 +145,10 @@ jobs:
           for _ in $(seq 1 10); do
             BODY=$(curl -sS "$API_URL/requests/$KNOWN_ID"); echo "$BODY"
             if [ "$(echo "$BODY" | jq -r .apiVersion)" = "$EXPECTED" ]; then
-              echo "API po wdrożeniu: \`$BODY\`" >> "$GITHUB_STEP_SUMMARY"; exit 0
+              # Wynik znanego zlecenia nie może się zmienić przez wdrożenie.
+              [ "$(echo "$BODY" | jq -c '[.status,.result]')" = "$(jq -c '[.status,.result]' przed.json)" ] \
+                || { echo "::error::wynik zlecenia się zmienił"; exit 1; }
+              { echo "PRZED: \`$(cat przed.json)\`"; echo; echo "PO: \`$BODY\`"; } >> "$GITHUB_STEP_SUMMARY"; exit 0
             fi
             sleep 3
           done
