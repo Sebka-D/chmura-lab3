@@ -25,6 +25,6 @@ def decide(payload, stock=None):
     quantity = payload["quantity"]
     if sku not in stock:
         return {"decision": REJECTED, "reason": "UNKNOWN_SKU"}
-    if quantity >= stock[sku]:
+    if quantity > stock[sku]:
         return {"decision": REJECTED, "reason": "OUT_OF_STOCK"}
     return {"decision": APPROVED, "reason": "IN_STOCK"}
