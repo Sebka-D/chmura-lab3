@@ -344,23 +344,11 @@ zakończone zlecenie `07f9cb9e-6d02-493c-897f-7d36e693fed3` (lokalny stan znika 
 
 # Lab 7 – Docker i wdrożenie z GitHub Actions
 
-## Czym ta wersja różni się od karty
-
-Nie mam dostępu do konta AWS, a darmowy LocalStack nie udostępnia ECR. Dlatego:
-
-| Karta | Tutaj | Czego to nie pokazuje |
-| --- | --- | --- |
-| prywatne Amazon ECR | GitHub Container Registry (GHCR), tag = SHA commita; obraz jest **publiczny** (kod i tak jest publiczny, sekretów w obrazie nie ma) | prywatności rejestru, uprawnień i logowania do ECR |
-| Lambda na koncie AWS | Lambda w LocalStacku 4.14.0 uruchamianym na czas przebiegu | trwałego środowiska: każdy przebieg najpierw stawia poprzednią wersję z `main`, tworzy zlecenie, potem podmienia kod |
-| rola AWS przez OIDC | polityki i skrypt w `infra/`; przebieg porównuje `aud` i `sub` prawdziwego tokena GitHuba z `infra/github-trust.json` | przyjęcia roli przez STS i działania jej uprawnień |
-
-Wariant AWS jest w repo (`infra/setup-cicd.sh`, zadanie `deploy`), ale **nie był uruchomiony na AWS**. Zadanie jest pomijane,
-dopóki nie ma zmiennej repozytorium `AWS_ROLE_ARN`.
-
 ## Kontener
 
 `app/http_app.py` udostępnia moduł `app/decision.py`, bez SQS i DynamoDB: `POST /decide {"sku","quantity"}` →
-`{decision, reason, version, commit}` oraz `GET /health`. Proces działa jako użytkownik 10001, architektura `linux/amd64`.
+`{decision, reason, version, commit}` oraz `GET /health`. Proces działa jako użytkownik 10001, architektura `linux/amd64`
+(zgodna z lokalnym klastrem).
 
 ```bash
 docker build --platform linux/amd64 --build-arg GIT_SHA=$(git rev-parse HEAD) -t chmura-sd-rules .
@@ -371,28 +359,63 @@ python scripts/compare_container.py http://localhost:8080   # kontener a moduł,
 ## Pipeline (`.github/workflows/ci-cd.yml`)
 
 - `test` – przy PR i na `main`: testy jednostkowe, budowa obrazu, porównanie kontenera z modułem.
-- `deploy-local` – tylko `main` i tylko po udanym `test`: kontrola tokena OIDC, obraz do GHCR, aktualizacja Lambdy,
-  odczyt tego samego zlecenia przed i po (`scripts/ci-wdrozenie.sh`). Przebieg kończy się błędem, gdy wersja się nie zmieni
-  na oczekiwaną albo zmieni się wynik zlecenia.
-- `deploy` – wariant AWS (OIDC, ECR, Lambda), obecnie pomijany.
+- `deploy` – tylko `main` i tylko po udanym `test`: rola AWS przez OIDC, obraz do prywatnego ECR (tag = SHA commita),
+  aktualizacja kodu `chmura-sd-api`, odczyt znanego zlecenia przed i po. Błąd, gdy API nie zwraca oczekiwanej wersji
+  albo zmienił się wynik zlecenia.
+- `deploy-local` – wariant bez konta AWS (GHCR + LocalStack w przebiegu), działa tylko, gdy `AWS_DEPLOY` ≠ `true`.
 
 Wersja jest w kodzie (`app/version.py`), bo wdrożenie podmienia tylko kod funkcji.
 
-## Wynik (dowód: `dowody/lab7-dowod.txt`, zrzut `dowody/lab7-dowod.png`)
+## Role
+
+| Rola | Kto jej używa | Uprawnienia |
+| --- | --- | --- |
+| `chmura-sd-github-deploy` | GitHub Actions, tylko gałąź `main` tego repozytorium (`infra/github-trust.json`) | aktualizacja kodu `chmura-sd-api`, publikacja w ECR `chmura-sd-rules` |
+| `chmura-sd-api-role` | Lambda API | zapis i odczyt tabeli, `SendMessage` do kolejki, własne logi |
+| `chmura-sd-worker-role` | Lambda przetwarzająca | odbiór z kolejki, odczyt i aktualizacja tabeli, własne logi |
+
+W repozytorium nie ma stałych kluczy AWS. Numer konta i adres API są sekretami GitHuba tylko po to, żeby nie pojawiały się
+w publicznych logach.
+
+## Konfiguracja konta
+
+```bash
+ENDPOINT= ACCOUNT=<numer konta> bash infra/deploy.sh   # DynamoDB, SQS, role, 2 funkcje, HTTP API
+bash infra/setup-cicd.sh                               # ECR, dostawca OIDC, rola wdrożeniowa; wypisuje polecenia gh
+```
+
+## Wynik (dowód: `dowody/aws/lab7-dowod.txt`, zrzut `dowody/aws/lab7-dowod.png`)
 
 | Przebieg | Wynik |
 | --- | --- |
 | [celowo zepsuta granica limitu](https://github.com/Sebka-D/chmura-lab3/actions/runs/49240623402) | 3 testy nieudane, wdrożenie pominięte |
-| [main, wersja 1.0](https://github.com/Sebka-D/chmura-lab3/actions/runs/49245693697) | udany, obraz 1.0 |
-| [main, wersja 1.1](https://github.com/Sebka-D/chmura-lab3/actions/runs/49246107273) | udany, `apiVersion` 1.0 → 1.1, wynik zlecenia bez zmian |
+| [main, wersja 1.1](https://github.com/Sebka-D/chmura-lab3/actions/runs/49363713390) | udany, obraz 1.1 w ECR |
+| [main, wersja 1.2](https://github.com/Sebka-D/chmura-lab3/actions/runs/49364140035) | udany, `apiVersion` 1.1 → 1.2, wynik zlecenia bez zmian |
 
-| Wersja | Tag | Digest |
+| Wersja | Tag w ECR | Digest |
 | --- | --- | --- |
-| 1.0 | `d791c7f7806227bf69ccae7f67decf00d4125b7e` | `sha256:722feb051254688c19f822e8d326a7a3afd874cf0775fbc067281ad6f1c9da36` |
-| 1.1 | `9f22c0680de68eca56f6f476b1c0cb557b2e4cb2` | `sha256:2f4d66beca329d6c8c252154fbf19f6b4ab51410f142a9e8ea488459ee9ca0ca` |
+| 1.1 | `da71ac0ad6c1b86168bd7b41e721d78e7e657b80` | `sha256:25752e65cdfaf095cc1b6ecdd605819b25204f1e07323add02983c9376476a78` |
+| 1.2 | `a684ab3dfb6f2797e51a9219b3a3c5c80d529032` | `sha256:7c1f2cc13303602f4144f9566e74e083e26314bf724a1175e6f72af03771e40e` |
 
-Poprawka przy okazji: API Gateway może przekazać treść w base64 (`isBase64Encoded`); wcześniej API odpowiadało wtedy 400.
+Wcześniejszy wariant bez konta AWS (wersje 1.0 i 1.1, GHCR, LocalStack) opisuje `dowody/lab7-dowod.txt`.
+
+## Lab 3–6 powtórzone na AWS
+
+Pierwsze wyniki Lab 3–6 powstały lokalnie (MinIO, LocalStack). 14.12.2026 te same próby wykonałem na koncie AWS w `eu-central-1`:
+
+| Etap | Wynik na AWS | Dowód |
+| --- | --- | --- |
+| Lab 3 | Block Public Access włączone; rola `lab3-reader-sd` czyta `student-sd/`, a `kontrola/` → `AccessDenied` | `dowody/aws/lab3-dowod.txt` |
+| Lab 4–5 | HTTP API; kontrakt: 0 niezgodności; powtórny komunikat → `SKIP_ALREADY_COMPLETED` | `dowody/aws/kontrakt.txt`, `lab5-6-proby.txt` |
+| Lab 6 | `transient_once`: błąd, po 60 s decyzja; analiza 25 / 75 / 0% | `dowody/aws/lab5-6-proby.txt`, `lab6-analiza.md` |
+
+```bash
+bash scripts/lab3-aws.sh && bash scripts/aws-proby.sh
+```
+
+Trasy API są publiczne (autoryzacja `NONE`), z limitem 5 żądań/s (chwilowo 20). Ponad limit API Gateway zwraca 429.
+Alarm kosztów `chmura-sd-alarm`: 1 i 5 USD. Po odbiorze projektu: `bash infra/sprzatanie-aws.sh` (usuwa wszystkie zasoby).
 
 ## Na kolejny etap
 
-Obrazy `ghcr.io/sebka-d/chmura-sd-rules` w wersjach 1.0 i 1.1 (powyższe tagi): wdrożenie 1.0 → 1.1 → powrót do 1.0.
+Obrazy z ECR w wersjach 1.1 i 1.2 (powyższe tagi): wdrożenie 1.1 → 1.2 → powrót do 1.1 w lokalnym Kubernetesie.

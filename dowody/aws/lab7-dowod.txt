@@ -1,0 +1,24 @@
+LAB 7 na AWS - wdrozenie z GitHub Actions (main) przez OIDC; numer konta i adres API ukryte
+
+Przebieg 1.1: https://github.com/Sebka-D/chmura-lab3/actions/runs/49363713390
+ECR chmura-sd-rules:da71ac0ad6c1b86168bd7b41e721d78e7e657b80
+  sha256:25752e65cdfaf095cc1b6ecdd605819b25204f1e07323add02983c9376476a78
+
+Przebieg 1.2: https://github.com/Sebka-D/chmura-lab3/actions/runs/49364140035
+ECR chmura-sd-rules:a684ab3dfb6f2797e51a9219b3a3c5c80d529032
+  sha256:7c1f2cc13303602f4144f9566e74e083e26314bf724a1175e6f72af03771e40e
+
+HTTP przed scaleniem 1.2 i po wdrozeniu (ten sam adres i requestId):
+GET $API/requests/3e8dfdaa-419f-46ae-b3fa-390e3d686fa6
+PRZED: HTTP/1.1 200 OK {"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "status": "COMPLETED", "apiVersion": "1.1", "result": {"decision": "REJECTED", "reason": "OUT_OF_STOCK"}} 
+PO:    HTTP/1.1 200 OK {"requestId": "3e8dfdaa-419f-46ae-b3fa-390e3d686fa6", "status": "COMPLETED", "apiVersion": "1.2", "result": {"decision": "REJECTED", "reason": "OUT_OF_STOCK"}} 
+
+Obrazy pobrane z ECR i uruchomione lokalnie, POST /decide {"sku":"SKU-B","quantity":3}:
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "da71ac0ad6c1b86168bd7b41e721d78e7e657b80"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.2", "commit": "a684ab3dfb6f2797e51a9219b3a3c5c80d529032"}
+
+Uprawnienia roli chmura-sd-github-deploy (symulator IAM):
+lambda:UpdateFunctionCode        chmura-sd-api        allowed
+lambda:UpdateFunctionCode        chmura-sd-worker     implicitDeny
+lambda:DeleteFunction            chmura-sd-api        implicitDeny
+dynamodb:GetItem                 table/chmura-sd-requests implicitDeny
