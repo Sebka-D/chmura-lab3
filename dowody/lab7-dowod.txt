@@ -1,0 +1,19 @@
+LAB 7 - wdrozenie z GitHub Actions (main), Lambda w LocalStacku uruchomionym w przebiegu
+
+Przebieg 1.0: https://github.com/Sebka-D/chmura-lab3/actions/runs/49245693697
+ghcr.io/sebka-d/chmura-sd-rules:d791c7f7806227bf69ccae7f67decf00d4125b7e
+  ghcr.io/sebka-d/chmura-sd-rules@sha256:722feb051254688c19f822e8d326a7a3afd874cf0775fbc067281ad6f1c9da36
+
+Przebieg 1.1: https://github.com/Sebka-D/chmura-lab3/actions/runs/49246107273
+ghcr.io/sebka-d/chmura-sd-rules:9f22c0680de68eca56f6f476b1c0cb557b2e4cb2
+  ghcr.io/sebka-d/chmura-sd-rules@sha256:2f4d66beca329d6c8c252154fbf19f6b4ab51410f142a9e8ea488459ee9ca0ca
+
+HTTP przed wdrozeniem 1.1 i po nim (ten sam adres i requestId):
+commit: 9f22c0680de68eca56f6f476b1c0cb557b2e4cb2
+GET http://nhnhzbclnw.execute-api.localhost.localstack.cloud:4566/dev/requests/0a18515b-64c7-4cf4-ba51-a0704b90f71a
+PRZED: {"requestId": "0a18515b-64c7-4cf4-ba51-a0704b90f71a", "status": "COMPLETED", "apiVersion": "1.0", "result": {"decision": "REJECTED", "reason": "OUT_OF_STOCK"}}
+PO:    {"requestId": "0a18515b-64c7-4cf4-ba51-a0704b90f71a", "status": "COMPLETED", "apiVersion": "1.1", "result": {"decision": "REJECTED", "reason": "OUT_OF_STOCK"}}
+
+Obrazy z przebiegow uruchomione lokalnie, POST /decide {"sku":"SKU-B","quantity":3}:
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.0", "commit": "d791c7f7806227bf69ccae7f67decf00d4125b7e"}
+{"decision": "REJECTED", "reason": "OUT_OF_STOCK", "version": "1.1", "commit": "9f22c0680de68eca56f6f476b1c0cb557b2e4cb2"}

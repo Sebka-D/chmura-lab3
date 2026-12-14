@@ -337,3 +337,58 @@ w grupie retry zmienia tylko liczbę prób (każde zlecenie skończyło się po 
 
 Moduł `app/decision.py` (do kontenera), testy, adres API (`build/api-url.txt`, po restarcie LocalStacka `bash infra/deploy.sh`),
 zakończone zlecenie `07f9cb9e-6d02-493c-897f-7d36e693fed3` (lokalny stan znika przy restarcie LocalStacka), zapis analizy w `dowody/lab6-*`.
+
+# Lab 7 – Docker i wdrożenie z GitHub Actions
+
+## Czym ta wersja różni się od karty
+
+Nie mam dostępu do konta AWS, a darmowy LocalStack nie udostępnia ECR. Dlatego:
+
+| Karta | Tutaj | Czego to nie pokazuje |
+| --- | --- | --- |
+| prywatne Amazon ECR | GitHub Container Registry (GHCR), tag = SHA commita; obraz jest **publiczny** (kod i tak jest publiczny, sekretów w obrazie nie ma) | prywatności rejestru, uprawnień i logowania do ECR |
+| Lambda na koncie AWS | Lambda w LocalStacku 4.14.0 uruchamianym na czas przebiegu | trwałego środowiska: każdy przebieg najpierw stawia poprzednią wersję z `main`, tworzy zlecenie, potem podmienia kod |
+| rola AWS przez OIDC | polityki i skrypt w `infra/`; przebieg porównuje `aud` i `sub` prawdziwego tokena GitHuba z `infra/github-trust.json` | przyjęcia roli przez STS i działania jej uprawnień |
+
+Wariant AWS jest w repo (`infra/setup-cicd.sh`, zadanie `deploy`), ale **nie był uruchomiony na AWS**. Zadanie jest pomijane,
+dopóki nie ma zmiennej repozytorium `AWS_ROLE_ARN`.
+
+## Kontener
+
+`app/http_app.py` udostępnia moduł `app/decision.py`, bez SQS i DynamoDB: `POST /decide {"sku","quantity"}` →
+`{decision, reason, version, commit}` oraz `GET /health`. Proces działa jako użytkownik 10001, architektura `linux/amd64`.
+
+```bash
+docker build --platform linux/amd64 --build-arg GIT_SHA=$(git rev-parse HEAD) -t chmura-sd-rules .
+docker run --rm -p 8080:8080 chmura-sd-rules
+python scripts/compare_container.py http://localhost:8080   # kontener a moduł, cała próbka
+```
+
+## Pipeline (`.github/workflows/ci-cd.yml`)
+
+- `test` – przy PR i na `main`: 29 testów, budowa obrazu, porównanie kontenera z modułem.
+- `deploy-local` – tylko `main` i tylko po udanym `test`: kontrola tokena OIDC, obraz do GHCR, aktualizacja Lambdy,
+  odczyt tego samego zlecenia przed i po (`scripts/ci-wdrozenie.sh`). Przebieg kończy się błędem, gdy wersja się nie zmieni
+  na oczekiwaną albo zmieni się wynik zlecenia.
+- `deploy` – wariant AWS (OIDC, ECR, Lambda), obecnie pomijany.
+
+Wersja jest w kodzie (`app/version.py`), bo wdrożenie podmienia tylko kod funkcji.
+
+## Wynik (dowód: `dowody/lab7-dowod.txt`, zrzut `dowody/lab7-dowod.png`)
+
+| Przebieg | Wynik |
+| --- | --- |
+| [celowo zepsuta granica limitu](https://github.com/Sebka-D/chmura-lab3/actions/runs/49240623402) | 3 testy nieudane, wdrożenie pominięte |
+| [main, wersja 1.0](https://github.com/Sebka-D/chmura-lab3/actions/runs/49245693697) | udany, obraz 1.0 |
+| [main, wersja 1.1](https://github.com/Sebka-D/chmura-lab3/actions/runs/49246107273) | udany, `apiVersion` 1.0 → 1.1, wynik zlecenia bez zmian |
+
+| Wersja | Tag | Digest |
+| --- | --- | --- |
+| 1.0 | `d791c7f7806227bf69ccae7f67decf00d4125b7e` | `sha256:722feb051254688c19f822e8d326a7a3afd874cf0775fbc067281ad6f1c9da36` |
+| 1.1 | `9f22c0680de68eca56f6f476b1c0cb557b2e4cb2` | `sha256:2f4d66beca329d6c8c252154fbf19f6b4ab51410f142a9e8ea488459ee9ca0ca` |
+
+Poprawka przy okazji: API Gateway może przekazać treść w base64 (`isBase64Encoded`); wcześniej API odpowiadało wtedy 400.
+
+## Na kolejny etap
+
+Obrazy `ghcr.io/sebka-d/chmura-sd-rules` w wersjach 1.0 i 1.1 (powyższe tagi): wdrożenie 1.0 → 1.1 → powrót do 1.0.
