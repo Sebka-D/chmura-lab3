@@ -147,6 +147,15 @@ class ApiTest(Base):
         self.assertEqual(self.table.items, {})
         self.assertEqual(self.sqs.sent, [])
 
+    def test_unstorable_or_unhashable_values_give_400_not_500(self):
+        bad = [{**order(), "scenario": []}, {**order(), "scenario": {}},
+               {**order(), "payload": {"sku": "SKU-A", "quantity": 10**38}},
+               {**order(), "payload": {"sku": "\ud800", "quantity": 1}}]
+        for body in bad:
+            ev = {"routeKey": "POST /requests", "body": json.dumps(body), "headers": {"host": "api.test"}}
+            with self.subTest(body=ascii(body)):
+                self.assertEqual(handler.lambda_handler(ev, None)["statusCode"], 400)
+
     def test_base64_body_from_api_gateway_is_decoded(self):
         import base64
         raw = base64.b64encode(json.dumps(order()).encode()).decode()
